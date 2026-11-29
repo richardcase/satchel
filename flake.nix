@@ -43,11 +43,7 @@
           nativeCheckInputs = [ pkgs.git ];
           __darwinAllowLocalNetworking = true;
 
-          # registry-check maintains registry/skills.json in CI and is not part
-          # of the CLI; subPackages would drop it but would also limit the tests
-          # to cmd/satchel.
           postInstall = ''
-            rm "$out/bin/registry-check"
             wrapProgram "$out/bin/satchel" --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.git ]}
           '';
 
