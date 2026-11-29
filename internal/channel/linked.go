@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/richardcase/satchel/internal/discover"
 	"github.com/richardcase/satchel/internal/plan"
 	"github.com/richardcase/satchel/internal/state"
 	"github.com/richardcase/satchel/internal/target"
@@ -139,4 +140,18 @@ func (linked) Agents(r state.Receipt) []string {
 		names = append(names, l.Target)
 	}
 	return names
+}
+
+// AgentWarnings reads the receipt's SKILL.md and reports which of targets it
+// did not declare compatibility with. Advisory only: a missing or unreadable
+// SKILL.md produces no warnings.
+func (linked) AgentWarnings(r state.Receipt, targets []target.Target) []string {
+	if len(targets) == 0 || r.RevPath == "" {
+		return nil
+	}
+	s, err := discover.Root(r.RevPath)
+	if err != nil {
+		return nil
+	}
+	return agentWarnings([]selection{{name: r.Name, skill: s}}, targets)
 }

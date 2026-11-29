@@ -3,6 +3,7 @@ package channel
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -206,5 +207,44 @@ func TestLinkStampsAFreshUpdatedAt(t *testing.T) {
 	}
 	if !rec.Receipt.UpdatedAt.After(r.InstalledAt) {
 		t.Errorf("UpdatedAt = %v, want it after InstalledAt", rec.Receipt.UpdatedAt)
+	}
+}
+
+func TestLinkedAgentWarningsWarnsOnlyForUndeclaredTargets(t *testing.T) {
+	r, claude, codex := linkFixture(t)
+	gemini := target.Target{Name: "gemini", Dir: filepath.Join(t.TempDir(), "gemini", "skills")}
+
+	content := "---\nname: demo-skill\nagents: [claude, codex]\n---\n\nBody.\n"
+	if err := os.WriteFile(filepath.Join(r.RevPath, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := (linked{}).AgentWarnings(r, []target.Target{claude, codex, gemini})
+	if len(got) != 1 {
+		t.Fatalf("warnings = %v, want 1 warning for gemini", got)
+	}
+	if !strings.Contains(got[0], "demo-skill") || !strings.Contains(got[0], "gemini") {
+		t.Errorf("warning = %q, want skill name and undeclared agent", got[0])
+	}
+
+	if none := (linked{}).AgentWarnings(r, []target.Target{claude, codex}); len(none) != 0 {
+		t.Errorf("warnings for declared targets = %v, want none", none)
+	}
+}
+
+func TestLinkedAgentWarningsIsSilentForUnrestrictedOrUnreadableSkill(t *testing.T) {
+	r, _, codex := linkFixture(t)
+
+	// No SKILL.md on disk yet — advisory only, must not panic or warn.
+	if got := (linked{}).AgentWarnings(r, []target.Target{codex}); len(got) != 0 {
+		t.Errorf("warnings without SKILL.md = %v, want none", got)
+	}
+
+	content := "---\nname: demo-skill\n---\n\nBody.\n"
+	if err := os.WriteFile(filepath.Join(r.RevPath, "SKILL.md"), []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if got := (linked{}).AgentWarnings(r, []target.Target{codex}); len(got) != 0 {
+		t.Errorf("warnings for unrestricted skill = %v, want none", got)
 	}
 }

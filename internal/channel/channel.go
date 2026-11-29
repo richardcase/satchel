@@ -257,6 +257,12 @@ type Channel interface {
 	// answers from the config.
 	Agents(r state.Receipt) []string
 
+	// AgentWarnings reports which of targets a receipt's SKILL.md did not
+	// declare compatibility with via its optional `agents:` frontmatter.
+	// Advisory only: an unreadable or unrestricted SKILL.md produces no
+	// warnings.
+	AgentWarnings(r state.Receipt, targets []target.Target) []string
+
 	// Rollback swaps a receipt back onto the revision Previous* recorded,
 	// undoing its last update. A channel with no revision history refuses
 	// with ErrRollbackUnsupported; a receipt that has never been updated

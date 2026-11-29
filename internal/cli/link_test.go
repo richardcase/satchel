@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/richardcase/satchel/internal/prompt"
 	"github.com/richardcase/satchel/internal/testrepo"
 )
 
@@ -284,5 +285,304 @@ func TestLinkPartialResultIsAPartialError(t *testing.T) {
 	var partial *PartialError
 	if !errors.As(err, &partial) {
 		t.Errorf("error is %T (%v), want a PartialError so the run exits %d", err, err, ExitPartial)
+	}
+}
+
+// addAgent appends a [[target]] entry to the harness's config.toml and returns
+// its skills directory. The parent directory is not created unless the caller
+// needs the agent to count as "present", matching how `-a gemini` works even
+// before ~/.gemini exists.
+func addAgent(t *testing.T, h *harness, name string) string {
+	t.Helper()
+	dir := filepath.Join(h.agents, "."+name, "skills")
+	cfgPath := os.Getenv("SATCHEL_CONFIG")
+	blob, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := "\n[[target]]\nname = \"" + name + "\"\ndir = \"" + dir + "\"\n"
+	if err := os.WriteFile(cfgPath, append(blob, []byte(entry)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return dir
+}
+
+func TestLinkAllLinksEveryInstalledSkillIntoNewAgents(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+	antigravity := addAgent(t, h, "antigravity")
+
+	urlA, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: alpha\ndescription: A\n---\n"})
+	urlB, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: beta\ndescription: B\n---\n"})
+	if out, err := h.run(t, "install", urlA, "-a", "claude,codex"); err != nil {
+		t.Fatalf("install alpha: %v\n%s", err, out)
+	}
+	if out, err := h.run(t, "install", urlB, "-a", "claude,codex"); err != nil {
+		t.Fatalf("install beta: %v\n%s", err, out)
+	}
+
+	localDir := filepath.Join(t.TempDir(), "local-one")
+	if err := os.MkdirAll(localDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(localDir, "SKILL.md"), []byte("---\nname: local-one\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := h.run(t, "link", localDir, "-a", "claude"); err != nil {
+		t.Fatalf("link local: %v\n%s", err, out)
+	}
+
+	code, out := exitCode(t, "link", "--all", "-a", "gemini,antigravity")
+	if code != ExitOK {
+		t.Fatalf("exit = %d, want %d\n%s", code, ExitOK, out)
+	}
+
+	for _, name := range []string{"alpha", "beta", "local-one"} {
+		for _, dir := range []string{gemini, antigravity} {
+			if _, err := os.Readlink(filepath.Join(dir, name)); err != nil {
+				t.Errorf("expected symlink %s in %s: %v", name, dir, err)
+			}
+		}
+		if !strings.Contains(out, "linked "+name+" into gemini, antigravity") {
+			t.Errorf("output missing success line for %s:\n%s", name, out)
+		}
+	}
+}
+
+func TestLinkAllIsIdempotentWhenSomeOrAllSkillsAlreadyHaveAgent(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+
+	urlA, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: alpha\n---\n"})
+	urlB, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: beta\n---\n"})
+	if out, err := h.run(t, "install", urlA, "-a", "claude,gemini"); err != nil {
+		t.Fatalf("install alpha: %v\n%s", err, out)
+	}
+	if out, err := h.run(t, "install", urlB, "-a", "claude"); err != nil {
+		t.Fatalf("install beta: %v\n%s", err, out)
+	}
+
+	// First pass: alpha already has gemini, beta gets it -> exits 0.
+	code, out := exitCode(t, "link", "--all", "-a", "gemini")
+	if code != ExitOK {
+		t.Fatalf("first link --all exit = %d, want %d\n%s", code, ExitOK, out)
+	}
+	if !strings.Contains(out, "alpha is already linked into gemini") {
+		t.Errorf("output = %q, want alpha reported as already linked", out)
+	}
+	if !strings.Contains(out, "linked beta into gemini") {
+		t.Errorf("output = %q, want beta linked into gemini", out)
+	}
+	if _, err := os.Readlink(filepath.Join(gemini, "beta")); err != nil {
+		t.Errorf("beta link missing in gemini: %v", err)
+	}
+
+	// Second pass: both already have gemini -> still exits 0.
+	code, out = exitCode(t, "link", "--all", "-a", "gemini")
+	if code != ExitOK {
+		t.Fatalf("second link --all exit = %d, want %d\n%s", code, ExitOK, out)
+	}
+	if !strings.Contains(out, "alpha is already linked into gemini") || !strings.Contains(out, "beta is already linked into gemini") {
+		t.Errorf("second pass output = %q, want both reported already linked", out)
+	}
+}
+
+func TestLinkMultipleNamedSkillsAndPartialFailure(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+
+	urlA, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: alpha\n---\n"})
+	urlB, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: beta\n---\n"})
+	if out, err := h.run(t, "install", urlA, "-a", "claude"); err != nil {
+		t.Fatalf("install alpha: %v\n%s", err, out)
+	}
+	if out, err := h.run(t, "install", urlB, "-a", "claude"); err != nil {
+		t.Fatalf("install beta: %v\n%s", err, out)
+	}
+
+	// Duplicate name is deduplicated; unknown skill causes partial exit 2.
+	code, out := exitCode(t, "link", "alpha", "alpha", "missing-skill", "-a", "gemini")
+	if code != ExitPartial {
+		t.Fatalf("exit = %d, want %d\n%s", code, ExitPartial, out)
+	}
+	if _, err := os.Readlink(filepath.Join(gemini, "alpha")); err != nil {
+		t.Errorf("alpha should have been linked into gemini: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(gemini, "beta")); !os.IsNotExist(err) {
+		t.Errorf("beta was not named and should not be linked")
+	}
+	if !strings.Contains(out, "skipped missing-skill:") {
+		t.Errorf("output = %q, want skipped line for missing-skill", out)
+	}
+}
+
+func TestLinkByTagFiltersInstalledSkills(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+
+	url, _ := testrepo.New(t, map[string]string{
+		"a/SKILL.md": "---\nname: a\ndescription: A\n---\n",
+		"b/SKILL.md": "---\nname: b\ndescription: B\n---\n",
+	})
+	if out, err := h.run(t, "sync", writeManifest(t,
+		"version = 1\n\n"+
+			"[[skill]]\nname = 'a'\nsource = '"+url+"'\nsubpath = 'a'\nagents = ['claude']\ntags = ['frontend']\n\n"+
+			"[[skill]]\nname = 'b'\nsource = '"+url+"'\nsubpath = 'b'\nagents = ['claude']\ntags = ['backend']\n")); err != nil {
+		t.Fatalf("sync: %v\n%s", err, out)
+	}
+
+	out, err := h.run(t, "link", "--tag", "frontend", "-a", "gemini")
+	if err != nil {
+		t.Fatalf("link --tag frontend: %v\n%s", err, out)
+	}
+	if _, err := os.Readlink(filepath.Join(gemini, "a")); err != nil {
+		t.Errorf("a should be linked into gemini: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(gemini, "b")); !os.IsNotExist(err) {
+		t.Errorf("b does not carry tag frontend and should not be linked")
+	}
+
+	// Unmatched tag fails clearly.
+	if _, err := h.run(t, "link", "--tag", "nonexistent", "-a", "gemini"); err == nil {
+		t.Fatal("link --tag nonexistent succeeded, want an error")
+	}
+
+	// Combining --tag with an explicit skill name is rejected.
+	if _, err := h.run(t, "link", "a", "--tag", "frontend", "-a", "gemini"); err == nil {
+		t.Fatal("link a --tag frontend succeeded, want a refusal")
+	}
+}
+
+func TestLinkInteractiveWithNoArgsPicksSkillsAndAgents(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+
+	urlA, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: alpha\n---\n"})
+	urlB, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: beta\n---\n"})
+	if out, err := h.run(t, "install", urlA, "-a", "claude"); err != nil {
+		t.Fatalf("install alpha: %v\n%s", err, out)
+	}
+	if out, err := h.run(t, "install", urlB, "-a", "claude,codex"); err != nil {
+		t.Fatalf("install beta: %v\n%s", err, out)
+	}
+
+	var prompts []prompt.Options
+	h.picker.on = true
+	h.picker.choose = func(opts prompt.Options) ([]int, error) {
+		prompts = append(prompts, opts)
+		if len(prompts) == 1 {
+			return []int{0, 1}, nil // alpha and beta
+		}
+		return []int{2}, nil // gemini
+	}
+
+	out, err := h.run(t, "link")
+	if err != nil {
+		t.Fatalf("link interactive: %v\n%s", err, out)
+	}
+	if len(prompts) != 2 {
+		t.Fatalf("picker called %d times, want 2 (skills then agents)", len(prompts))
+	}
+	// Agent picker should annotate claude as (already linked) and codex as (1/2 linked).
+	agentItems := prompts[1].Items
+	if !strings.Contains(agentItems[0].Label, "(already linked)") {
+		t.Errorf("claude item = %q, want (already linked)", agentItems[0].Label)
+	}
+	if !strings.Contains(agentItems[1].Label, "(1/2 linked)") {
+		t.Errorf("codex item = %q, want (1/2 linked)", agentItems[1].Label)
+	}
+	if _, err := os.Readlink(filepath.Join(gemini, "alpha")); err != nil {
+		t.Errorf("alpha not linked into gemini: %v", err)
+	}
+	if _, err := os.Readlink(filepath.Join(gemini, "beta")); err != nil {
+		t.Errorf("beta not linked into gemini: %v", err)
+	}
+}
+
+func TestLinkWithNoArgsNonInteractiveRefuses(t *testing.T) {
+	h := newHarness(t)
+	installIntoClaudeOnly(t, h)
+
+	out, err := h.run(t, "link")
+	if err == nil {
+		t.Fatalf("link with no args non-interactive succeeded\n%s", out)
+	}
+	if !strings.Contains(err.Error(), "--all") {
+		t.Errorf("error = %v, want it to mention --all", err)
+	}
+}
+
+func TestLinkDryRunBatchChangesNothing(t *testing.T) {
+	h := newHarness(t)
+	gemini := addAgent(t, h, "gemini")
+
+	urlA, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: alpha\n---\n"})
+	urlB, _ := testrepo.New(t, map[string]string{"SKILL.md": "---\nname: beta\n---\n"})
+	if out, err := h.run(t, "install", urlA, "-a", "claude"); err != nil {
+		t.Fatalf("install alpha: %v\n%s", err, out)
+	}
+	if out, err := h.run(t, "install", urlB, "-a", "claude"); err != nil {
+		t.Fatalf("install beta: %v\n%s", err, out)
+	}
+
+	out, err := h.run(t, "link", "--all", "-a", "gemini", "--dry-run")
+	if err != nil {
+		t.Fatalf("link --all --dry-run: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "link") || !strings.Contains(out, "record") {
+		t.Errorf("output = %q, want link and record ops", out)
+	}
+	for _, name := range []string{"alpha", "beta"} {
+		if _, err := os.Lstat(filepath.Join(gemini, name)); !os.IsNotExist(err) {
+			t.Errorf("%s should not exist after --dry-run", name)
+		}
+		if got := linkTargets(t, h, name); len(got) != 1 {
+			t.Errorf("%s links = %v, want receipt untouched after --dry-run", name, got)
+		}
+	}
+}
+
+func TestLinkEmitsAdvisoryAgentWarningsForUndeclaredAgents(t *testing.T) {
+	h := newHarness(t)
+	addAgent(t, h, "gemini")
+
+	url, _ := testrepo.New(t, map[string]string{
+		"SKILL.md": "---\nname: claude-only\ndescription: Written for claude\nagents: [claude]\n---\n",
+	})
+	if out, err := h.run(t, "install", url, "-a", "claude"); err != nil {
+		t.Fatalf("install: %v\n%s", err, out)
+	}
+
+	// Single-skill dry-run prints warning and leaves disk alone.
+	dryOut, err := h.run(t, "link", "claude-only", "-a", "gemini", "--dry-run")
+	if err != nil {
+		t.Fatalf("link --dry-run: %v\n%s", err, dryOut)
+	}
+	if !strings.Contains(dryOut, "warning: claude-only declares agents: claude, which does not include gemini") {
+		t.Errorf("dry-run output = %q, want advisory agent warning", dryOut)
+	}
+
+	// Real single-skill link still succeeds and prints warning.
+	out, err := h.run(t, "link", "claude-only", "-a", "gemini")
+	if err != nil {
+		t.Fatalf("link: %v\n%s", err, out)
+	}
+	if !strings.Contains(out, "warning: claude-only declares agents: claude, which does not include gemini") {
+		t.Errorf("output = %q, want advisory agent warning", out)
+	}
+	if !strings.Contains(out, "linked claude-only into gemini") {
+		t.Errorf("output = %q, want skill still linked despite warning", out)
+	}
+
+	// Bulk link into codex also emits the warning for codex (and not gemini, which already had it).
+	bulkOut, err := h.run(t, "link", "--all", "-a", "codex,gemini")
+	if err != nil {
+		t.Fatalf("link --all: %v\n%s", err, bulkOut)
+	}
+	if !strings.Contains(bulkOut, "which does not include codex") {
+		t.Errorf("bulk output = %q, want warning for newly linked codex", bulkOut)
+	}
+	if strings.Contains(bulkOut, "which does not include gemini") {
+		t.Errorf("bulk output = %q, must not re-warn for already-linked gemini", bulkOut)
 	}
 }

@@ -107,8 +107,12 @@ in the wiki.
   carrying any of the given tags, for working with one slice of a large set.
 - **Reach an agent you installed something before you had.**
   `satchel link avoid-ai-writing -a gemini` adds a link to the revision that
-  skill is already on, without fetching anything or disturbing a pin. It is the
-  exact inverse of `remove -a`.
+  skill is already on, without fetching anything or disturbing a pin. Pass
+  several names, `--all`, or `--tag <tag>` to bring an entire set of installed
+  skills into new agents at once (`satchel link --all -a gemini,antigravity`),
+  or run `satchel link` in a terminal to tick skills and agents interactively.
+  It is the exact inverse of `remove -a` (which also accepts multiple names,
+  `--all`, and `--tag`).
 - **Takes over what is already there.** `satchel adopt` records the skills
   already sitting in each agent's skills directory, so hand-made symlinks stop
   being invisible. One that leads into a clean git checkout is recorded with the
@@ -152,11 +156,13 @@ in the wiki.
   `satchel link ./my-skill` for a skill you have not written yet.
 - **Declare which agents a skill was written for.** `agents:` in a `SKILL.md`'s
   frontmatter is an optional YAML list (`agents: [claude, codex]`). Installing
-  into an agent not in the list still links it — this is advisory, not a
-  refusal — but prints a warning naming the skill and the undeclared agent.
+  or linking into an agent not in the list still links it — this is advisory,
+  not a refusal — but prints a warning naming the skill and the undeclared
+  agent.
 - **Pick skills interactively instead of naming them one at a time.**
-  `satchel browse` lists what is installed, with its outdated status, and
-  lets you tick several to update or remove in one batch.
+  `satchel browse` lists what is installed, with its current agents and
+  outdated status, and lets you tick several to update, remove, link into
+  additional agents, or remove from specific agents in one batch.
 - **Catch a broken `SKILL.md` before you publish it.** `satchel lint <path>`
   checks a skill's frontmatter the way `install` reads it, but strictly: a
   missing or empty name or description fails the check, and a name that
@@ -274,7 +280,10 @@ satchel new my-skill                             # scaffold a skill and link it,
 satchel lint ./my-skill                          # check its SKILL.md before publishing
 satchel lint ./my-skills-repo                    # check every skill under a directory
 satchel link avoid-ai-writing -a gemini          # into an agent that missed it
-satchel browse                                   # pick installed skills to update or remove
+satchel link --all -a gemini,antigravity         # every installed skill into new agents
+satchel link --tag frontend -a gemini            # only skills tagged frontend
+satchel link                                     # pick installed skills and agents interactively
+satchel browse                                   # pick installed skills to update, remove, or link to agents
 satchel list                                     # what's installed
 satchel list --json                              # the raw receipts
 satchel list --include-channel git               # only skills fetched via git
@@ -291,6 +300,7 @@ satchel pin brainstorming                        # freeze it where it is
 satchel unpin brainstorming                      # let it follow its ref again
 satchel unpin brainstorming --ref develop        # ...this ref, from now on
 satchel remove avoid-ai-writing                  # unlink everywhere
+satchel remove --all -a antigravity              # unlink every skill from one agent
 satchel rollback avoid-ai-writing                # swap back to before the last update
 satchel rollback avoid-ai-writing                # run it again to toggle back
 satchel rollback avoid-ai-writing --force        # ...even if you edited it in place
@@ -759,20 +769,20 @@ to verify.
 | `install <p>@<m>` | `-a/--agent`, `--as`, `--dry-run` | Install a Claude Code plugin through `claude plugin` |
 | `install oci://<ref>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--verify-key`, `--verify-identity`, `--verify-issuer`, `--dry-run` | Install one or more skills from an OCI artifact |
 | `package <source-dir> <oci-ref>` | `--sign-key`, `--sign-keyless`, `--dry-run` | Package a directory of skills into an OCI artifact and push it |
-| `link <name>` | `-a/--agent`, `--dry-run` | Link an installed skill into another agent |
+| `link [<name>...]` | `-a/--agent`, `--all`, `--tag`, `--dry-run` | Link one, several, or all installed skills into additional agents (interactive picker with no args in a terminal) |
 | `link <path>` | `-a/--agent`, `--skill`, `--all`, `--as`, `--dry-run` | Link a skill you are working on, where it already is |
 | `new <name>` | `-a/--agent`, `--description`, `--dry-run` | Scaffold a new skill and link it in place |
 | `lint <path>` | `--json` | Validate a skill's `SKILL.md` before publishing it |
 | `adopt` | `-a/--agent`, `--dry-run`, `--json` | Record the skills already in an agent's skills directory |
 | `list` | `--json`, `--include-channel`, `--exclude-channel`, `--tag` | Show installed skills, versions and agents |
-| `browse` | `--dry-run` | Pick installed skills interactively to update or remove |
+| `browse` | `--dry-run` | Pick installed skills interactively to update, remove, or link/unlink agents |
 | `info <name>` | `--json` | Show one skill's receipt in full, and whether its links are live |
 | `outdated` | `--json` | Report skills whose tracked ref has moved |
 | `diff <name>` | `--against latest\|previous` | Print the unified diff between an installed skill and what `update` would move to, or what `rollback` would move back to |
 | `update [name...]` | `--force`, `--dry-run` | Move skills to the head of the ref they track |
 | `pin <name>...` | `--dry-run` | Freeze skills at the revision they are installed at |
 | `unpin <name>...` | `--ref`, `--dry-run` | Release the pin, so `update` moves them again |
-| `remove <name>` | `-a/--agent`, `--dry-run` | Unlink from every agent, or just the named ones |
+| `remove [<name>...]` | `-a/--agent`, `--all`, `--tag`, `--dry-run` | Unlink one, several, or all skills from every agent, or just the named ones |
 | `rollback <name>...` | `--force`, `--dry-run` | Swap a skill back onto the revision it was on before its last update (a toggle: running it twice undoes itself) |
 | `doctor` | `--json` | Report where the receipts and the filesystem disagree |
 | `gc` | `--dry-run`, `--json` | Delete revisions and mirrors no receipt references |
@@ -793,11 +803,18 @@ error names `satchel remove <name>`, which does mean everywhere.
 
 `link <name> -a <agent>` is its inverse, for the agent that was not on the
 machine when something was installed: it adds a link to the revision the receipt
-already has, without fetching anything. Which of the two forms you meant is
-decided by looking the argument up in the receipts, so an installed name takes
-the first and everything else takes the path. Naming an agent that already has
-the skill links the rest and says so, exiting 2; naming only agents that already
-have it does nothing and exits 1.
+already has, without fetching anything. With a single argument, which of the two
+forms you meant is decided by looking the argument up in the receipts, so an
+installed name takes the first and everything else takes the path. For a single
+named skill, naming an agent that already has it links the rest and says so,
+exiting 2; naming only agents that already have it does nothing and exits 1.
+Pass several names, `--all`, `--tag <tag>`, or no arguments in a terminal to
+link a batch of installed skills at once — in batch mode, skills that already
+have the requested agents are reported cleanly and exit 0, with exit 2 or 1
+reserved for missing skills or link errors (matching `pin` and `update`).
+`remove` accepts multiple names, `--all`, and `--tag` with the same batch
+semantics — for example `satchel remove --all -a antigravity` unlinks every
+installed skill from `antigravity` while keeping their other agents intact.
 
 A plugin is linked skill by skill: `link superpowers -a codex` puts every skill
 the plugin ships into codex, repairing any of them a link was missing for —
@@ -941,12 +958,15 @@ still works — add a `[[target]]` block for it by hand, as above.
 
 ### Choosing agents on install, link and adopt
 
-Omitting `-a/--agent` on `install`, `link` or `adopt` in a terminal shows a
-checklist of every configured agent, with `claude` and `codex` pre-ticked
-when they're already present, rather than silently acting on every present
-agent. `-a` still bypasses it outright. Piped or scripted use (no terminal
-attached) is unchanged: it falls back to every present agent, exactly as
-before.
+Omitting `-a/--agent` on `install`, `link <path>` or `adopt` in a terminal
+shows a checklist of every configured agent, with `claude` and `codex`
+pre-ticked when they're already present, rather than silently acting on every
+present agent. When linking already-installed skills (`link <name>...`,
+`link --all`, `link --tag`, bare `link`, or `browse`), the checklist starts
+unticked and marks agents that already hold the chosen skills (`(already linked)`
+or `(k/N linked)`) so you only tick the new agents you want to add. `-a` still
+bypasses the checklist outright. Piped or scripted use (no terminal attached)
+is unchanged: it falls back to every present agent, exactly as before.
 
 `satchel search` fetches its registry from GitHub, configurable via a
 `[registry]` table:
