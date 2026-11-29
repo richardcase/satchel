@@ -52,6 +52,20 @@ run() {
   sleep 2
 }
 
+prompt "satchel search pdf --curated"
+expect <<EXPECT
+set timeout 20
+log_user 0
+spawn $SATCHEL search pdf --curated
+log_user 1
+expect "I understand and agree"
+after 1500
+send "\r"
+expect eof
+EXPECT
+echo
+sleep 2
+
 prompt "satchel install mattpocock/skills"
 expect <<EXPECT
 set timeout 15
