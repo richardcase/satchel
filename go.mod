@@ -1,6 +1,6 @@
 module github.com/richardcase/satchel
 
-go 1.25.0
+go 1.27
 
 require (
 	github.com/gofrs/flock v0.13.0

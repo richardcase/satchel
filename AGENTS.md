@@ -10,7 +10,7 @@ each agent's skills directory. Every install writes a receipt, so `list` is
 accurate and `remove` never has to infer anything.
 
 - Module: `github.com/richardcase/satchel`
-- Go 1.25 (`GOTOOLCHAIN=local` — do not rely on toolchain auto-download)
+- Go 1.27 (`GOTOOLCHAIN=local` — do not rely on toolchain auto-download)
 - Licence: Apache-2.0
 
 ## Setup and commands
@@ -20,7 +20,7 @@ Tool versions are pinned in `mise.toml` and are the same ones CI uses. Use the
 Makefile puts mise's shims on `PATH` so they work without shell activation.
 
 ```bash
-mise install      # go 1.25, golangci-lint 2, goreleaser 2
+mise install      # go 1.27, golangci-lint 2, goreleaser 2
 make test         # go test -race -cover ./...
 make test-manual  # opt-in: really runs claude plugin install|uninstall
 make lint         # golangci-lint run
@@ -230,8 +230,7 @@ else lives in `internal/`, one narrow responsibility per package:
   because raw mode and terminal size are termios plus a Windows console API,
   and it is the Go team's own version of the code we would otherwise write —
   and because `x/sys` was already in the module graph, so it added no new
-  transitive tree. Note it pins the `go` directive to `1.25.0` rather than
-  `1.25`, which is its own go.mod's doing, not churn.
+  transitive tree.
 
   `github.com/google/go-containerregistry` came in with the OCI channel. It is
   the de facto standard registry client for Go — `crane` and `ko` are built on
