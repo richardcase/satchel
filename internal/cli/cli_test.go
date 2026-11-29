@@ -17,7 +17,6 @@ import (
 	"github.com/richardcase/satchel/internal/outdated"
 	"github.com/richardcase/satchel/internal/prompt"
 	"github.com/richardcase/satchel/internal/registry"
-	"github.com/richardcase/satchel/internal/target"
 	"github.com/richardcase/satchel/internal/testrepo"
 )
 
@@ -51,8 +50,10 @@ type harness struct {
 
 	// registry answers every registry.Fetch call for the duration of the
 	// test. It defaults to a fake that refuses, so a test that means to
-	// exercise search must say so by setting h.registry.
-	registry registry.Registry
+	// exercise search must say so by setting h.registry. registryURL records
+	// the resolved URL passed into newRegistry.
+	registry    registry.Registry
+	registryURL string
 }
 
 // refusingOCI is newHarness's default: any call fails loudly, so a test that
@@ -149,7 +150,10 @@ func newHarness(t *testing.T) *harness {
 	newPicker = func() picker { return h.picker }
 	newOCI = func() ocix.OCI { return h.oci }
 	newCosign = func() cosignx.Cosign { return h.cosign }
-	newRegistry = func(target.Config, string) registry.Registry { return h.registry }
+	newRegistry = func(rawURL, _ string) registry.Registry {
+		h.registryURL = rawURL
+		return h.registry
+	}
 	newRunner = func() func(context.Context, []string) error {
 		return func(_ context.Context, argv []string) error {
 			h.ran = append(h.ran, argv)

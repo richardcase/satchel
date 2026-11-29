@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"path/filepath"
 
 	"github.com/richardcase/satchel/internal/channel"
 	"github.com/richardcase/satchel/internal/claudex"
@@ -36,16 +35,15 @@ var newOCI = func() ocix.OCI { return ocix.New() }
 // doesn't control.
 var newCosign = func() cosignx.Cosign { return cosignx.New() }
 
-// newRegistry builds the client search fetches the skill registry through.
-// Tests replace it, so no test reaches the real network. SATCHEL_REGISTRY_URL
-// overrides both the config file and the built-in default, mainly so tests
-// and self-hosted mirrors do not depend on GitHub.
-var newRegistry = func(cfg target.Config, storeRoot string) registry.Registry {
-	url := os.Getenv("SATCHEL_REGISTRY_URL")
-	if url == "" {
-		url = cfg.Registry.URL
+// newRegistry builds the client search fetches the skill catalogue through.
+// Tests replace it, so no test reaches the real network. URL resolution and
+// validation happen in env.registry before newRegistry is called, so tests
+// still exercise --registry / SATCHEL_REGISTRY_URL / config precedence.
+var newRegistry = func(rawURL, storeRoot string) registry.Registry {
+	return &registry.HTTP{
+		URL:       rawURL,
+		CachePath: registry.CachePathForURL(storeRoot, rawURL),
 	}
-	return &registry.HTTP{URL: url, CachePath: filepath.Join(storeRoot, "registry-cache.json")}
 }
 
 // newPicker builds the chooser an install falls back to when it cannot tell
@@ -156,9 +154,31 @@ func (e *env) channels() channel.Registry {
 	}
 }
 
-// registry builds the client search fetches the skill registry through, bound
-// to this environment's config and store, the same way channels() is bound to
-// them.
-func (e *env) registry() registry.Registry {
-	return newRegistry(e.cfg, e.store.Root)
+// resolveRegistryURL resolves the catalogue URL in precedence order:
+// --registry flag > SATCHEL_REGISTRY_URL > config.toml [registry].url > DefaultURL.
+func resolveRegistryURL(cfg target.Config, overrideURL string) (string, error) {
+	url := overrideURL
+	if url == "" {
+		url = os.Getenv("SATCHEL_REGISTRY_URL")
+	}
+	if url == "" {
+		url = cfg.Registry.URL
+	}
+	if url == "" {
+		url = registry.DefaultURL
+	}
+	if err := registry.ValidateURL(url); err != nil {
+		return "", err
+	}
+	return url, nil
+}
+
+// registry builds the client search fetches the skill catalogue through, bound
+// to this environment's config, store, and optional per-invocation URL override.
+func (e *env) registry(overrideURL string) (registry.Registry, error) {
+	url, err := resolveRegistryURL(e.cfg, overrideURL)
+	if err != nil {
+		return nil, err
+	}
+	return newRegistry(url, e.store.Root), nil
 }
