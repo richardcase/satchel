@@ -7,7 +7,10 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/richardcase/satchel/internal/channel"
 	"github.com/richardcase/satchel/internal/prompt"
+	"github.com/richardcase/satchel/internal/state"
+	"github.com/richardcase/satchel/internal/target"
 	"github.com/richardcase/satchel/internal/testrepo"
 )
 
@@ -154,5 +157,94 @@ func TestAdoptOffersAgentPickerWhenAgentIsOmitted(t *testing.T) {
 	}
 	if !strings.Contains(out, "adopted 1 skill") {
 		t.Errorf("output = %q, want it to say what it adopted", out)
+	}
+}
+
+func TestSelectLinkAgentsAnnotatesAlreadyLinkedAndPreTicksNothing(t *testing.T) {
+	cfg := target.Config{Targets: []target.Target{
+		{Name: "claude", Dir: "/a/.claude/skills"},
+		{Name: "codex", Dir: "/a/.codex/skills"},
+		{Name: "gemini", Dir: "/a/.gemini/skills"},
+	}}
+	receipts := []*state.Receipt{
+		{Name: "alpha", Links: []state.Link{{Target: "claude", Path: "/a/.claude/skills/alpha"}, {Target: "codex", Path: "/a/.codex/skills/alpha"}}},
+		{Name: "beta", Links: []state.Link{{Target: "claude", Path: "/a/.claude/skills/beta"}}},
+	}
+
+	p := &fakePicker{on: true, choose: picks(2)}
+	chosen, err := selectLinkAgents(p, cfg, receipts, channel.Registry{})
+	if err != nil {
+		t.Fatalf("selectLinkAgents: %v", err)
+	}
+	if len(chosen) != 1 || chosen[0].Name != "gemini" {
+		t.Fatalf("chosen = %v, want gemini", chosen)
+	}
+
+	items := p.asked.Items
+	if len(items) != 3 {
+		t.Fatalf("items = %d, want 3", len(items))
+	}
+	for i, it := range items {
+		if it.Selected {
+			t.Errorf("item %d (%q) should not be pre-ticked", i, it.Label)
+		}
+	}
+	if !strings.Contains(items[0].Label, "(already linked)") {
+		t.Errorf("claude label = %q, want (already linked)", items[0].Label)
+	}
+	if !strings.Contains(items[1].Label, "(1/2 linked)") {
+		t.Errorf("codex label = %q, want (1/2 linked)", items[1].Label)
+	}
+	if strings.Contains(items[2].Label, "linked") {
+		t.Errorf("gemini label = %q, want no linked annotation", items[2].Label)
+	}
+}
+
+func TestSelectInstalledSkillsShowsChannelAndAgents(t *testing.T) {
+	receipts := []*state.Receipt{
+		{Name: "alpha", Channel: "git", Links: []state.Link{{Target: "claude"}, {Target: "codex"}}},
+		{Name: "beta", Channel: "local", Links: []state.Link{{Target: "claude"}}},
+	}
+
+	p := &fakePicker{on: true, choose: picks(0, 1)}
+	names, err := selectInstalledSkills(p, "installed skills to link:", receipts, channel.Registry{})
+	if err != nil {
+		t.Fatalf("selectInstalledSkills: %v", err)
+	}
+	if len(names) != 2 || names[0] != "alpha" || names[1] != "beta" {
+		t.Fatalf("names = %v, want [alpha beta]", names)
+	}
+	if !strings.Contains(p.asked.Items[0].Label, "claude,codex") {
+		t.Errorf("row 0 = %q, want current agents listed", p.asked.Items[0].Label)
+	}
+}
+
+func TestSelectRemoveAgentsOffersOnlyLinkedAgents(t *testing.T) {
+	cfg := target.Config{Targets: []target.Target{
+		{Name: "claude", Dir: "/a/.claude/skills"},
+		{Name: "codex", Dir: "/a/.codex/skills"},
+		{Name: "gemini", Dir: "/a/.gemini/skills"},
+	}}
+	receipts := []*state.Receipt{
+		{Name: "alpha", Links: []state.Link{{Target: "claude"}, {Target: "codex"}}},
+		{Name: "beta", Links: []state.Link{{Target: "claude"}}},
+	}
+
+	p := &fakePicker{on: true, choose: picks(1)}
+	chosen, err := selectRemoveAgents(p, cfg, receipts, channel.Registry{})
+	if err != nil {
+		t.Fatalf("selectRemoveAgents: %v", err)
+	}
+	if len(chosen) != 1 || chosen[0].Name != "codex" {
+		t.Fatalf("chosen = %v, want codex", chosen)
+	}
+	if len(p.asked.Items) != 2 {
+		t.Fatalf("items = %+v, want only claude and codex (gemini is unlinked)", p.asked.Items)
+	}
+	if !strings.Contains(p.asked.Items[0].Label, "(2/2 linked)") {
+		t.Errorf("claude label = %q, want (2/2 linked)", p.asked.Items[0].Label)
+	}
+	if !strings.Contains(p.asked.Items[1].Label, "(1/2 linked)") {
+		t.Errorf("codex label = %q, want (1/2 linked)", p.asked.Items[1].Label)
 	}
 }

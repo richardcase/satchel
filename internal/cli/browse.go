@@ -2,7 +2,9 @@ package cli
 
 import (
 	"fmt"
+	"strings"
 
+	"github.com/richardcase/satchel/internal/channel"
 	"github.com/richardcase/satchel/internal/gitx"
 	"github.com/richardcase/satchel/internal/outdated"
 	"github.com/richardcase/satchel/internal/prompt"
@@ -15,11 +17,12 @@ func newBrowseCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "browse",
-		Short: "Pick installed skills to update or remove",
-		Long: "List installed skills with their outdated status, tick the ones to act on,\n" +
-			"then choose update or remove for the whole batch.\n\n" +
-			"There is no non-interactive form: run `satchel update` or\n" +
-			"`satchel remove <name>` directly when nobody is there to answer the picker.",
+		Short: "Pick installed skills to update, remove, or link into agents",
+		Long: "List installed skills with their agents and outdated status, tick the ones to\n" +
+			"act on, then choose to update, remove, link to additional agents, or remove\n" +
+			"from specific agents for the whole batch.\n\n" +
+			"There is no non-interactive form: run `satchel update`, `satchel remove`, or\n" +
+			"`satchel link` directly when nobody is there to answer the picker.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runBrowse(cmd, dryRun)
@@ -50,15 +53,24 @@ func runBrowse(cmd *cobra.Command, dryRun bool) error {
 	p := newPicker()
 	if !p.Interactive() {
 		_ = h.Close()
-		return fmt.Errorf("browse has nobody to ask: run `satchel update` or `satchel remove <name>` directly")
+		return fmt.Errorf("browse has nobody to ask: run `satchel update`, `satchel remove <name>`, or `satchel link` directly")
 	}
 
+	reg := e.channels()
 	entries := outdated.Check(cmd.Context(), gitx.New(), newPlugins(), newOCI(), receipts)
 
-	names, err := selectBrowseTargets(p, receipts, entries)
+	chosenIdx, err := selectBrowseTargets(p, receipts, entries, reg)
 	if err != nil {
 		_ = h.Close()
 		return err
+	}
+
+	names := make([]string, 0, len(chosenIdx))
+	chosenReceipts := make([]*state.Receipt, 0, len(chosenIdx))
+	for _, i := range chosenIdx {
+		names = append(names, receipts[i].Name)
+		cp := *receipts[i]
+		chosenReceipts = append(chosenReceipts, &cp)
 	}
 
 	action, err := selectBrowseAction(p)
@@ -67,53 +79,63 @@ func runBrowse(cmd *cobra.Command, dryRun bool) error {
 		return err
 	}
 
-	// runUpdate and runRemove each open their own state handle, and Open
-	// blocks on an exclusive flock held per open file description — a second
-	// Open in this process would wait on the first forever, so this one is
-	// released before either runs.
+	// runUpdate, runRemoveBatch and runLinkBatch each open their own state
+	// handle, and Open blocks on an exclusive flock held per open file
+	// description — a second Open in this process would wait on the first
+	// forever, so this one is released before any action (or agent picker) runs.
 	if err := h.Close(); err != nil {
 		return err
 	}
 
-	if action == browseActionUpdate {
+	switch action {
+	case browseActionUpdate:
 		return runUpdate(cmd, names, false, dryRun)
+	case browseActionRemove:
+		return runRemoveBatch(cmd, names, nil, dryRun)
+	case browseActionLinkAgents:
+		targets, err := selectLinkAgents(p, e.cfg, chosenReceipts, reg)
+		if err != nil {
+			return err
+		}
+		return runLinkBatch(cmd, names, targetNames(targets), dryRun)
+	case browseActionRemoveAgents:
+		targets, err := selectRemoveAgents(p, e.cfg, chosenReceipts, reg)
+		if err != nil {
+			return err
+		}
+		return runRemoveBatch(cmd, names, targetNames(targets), dryRun)
+	default:
+		return fmt.Errorf("unknown browse action %q", action)
 	}
-	return runBrowseRemove(cmd, names, dryRun)
 }
 
 const (
-	browseActionUpdate = "update"
-	browseActionRemove = "remove"
+	browseActionUpdate       = "update"
+	browseActionRemove       = "remove"
+	browseActionLinkAgents   = "link-agents"
+	browseActionRemoveAgents = "remove-agents"
 )
 
-// selectBrowseTargets asks which installed skills to act on.
-func selectBrowseTargets(p picker, receipts []*state.Receipt, entries []outdated.Entry) ([]string, error) {
+// selectBrowseTargets asks which installed skills to act on, returning their
+// indices into receipts.
+func selectBrowseTargets(p picker, receipts []*state.Receipt, entries []outdated.Entry, reg channel.Registry) ([]int, error) {
 	items := make([]prompt.Item, len(receipts))
 	for i, r := range receipts {
-		items[i] = prompt.Item{Label: browseRow(r, entries[i])}
+		items[i] = prompt.Item{Label: browseRow(r, entries[i], reg.Agents(r))}
 	}
 
-	chosen, err := p.Select(prompt.Options{
+	return p.Select(prompt.Options{
 		Header: []string{"installed skills:"},
 		Items:  items,
 		Single: false,
 		Help:   "↑/↓ move · space toggle · a all · enter continue · q cancel",
 	})
-	if err != nil {
-		return nil, err
-	}
-
-	names := make([]string, 0, len(chosen))
-	for _, i := range chosen {
-		names = append(names, receipts[i].Name)
-	}
-	return names, nil
 }
 
-// browseRow renders one skill's line in the picker: name, channel, version
-// and its outdated status, the same facts `list` and `outdated` show
-// separately.
-func browseRow(r *state.Receipt, e outdated.Entry) string {
+// browseRow renders one skill's line in the picker: name, channel, version,
+// current agents and its outdated status, the same facts `list` and `outdated`
+// show separately.
+func browseRow(r *state.Receipt, e outdated.Entry, agents []string) string {
 	version := shortSha(r.Resolved)
 	if version == "" {
 		version = "-"
@@ -122,7 +144,7 @@ func browseRow(r *state.Receipt, e outdated.Entry) string {
 	if r.Pinned {
 		status += " (pinned)"
 	}
-	return fmt.Sprintf("%-24s %-8s %-10s %s", r.Name, r.Channel, version, status)
+	return fmt.Sprintf("%-24s %-8s %-10s %-18s %s", r.Name, r.Channel, version, strings.Join(agents, ","), status)
 }
 
 // selectBrowseAction asks what to do with the skills just chosen.
@@ -131,6 +153,8 @@ func selectBrowseAction(p picker) (string, error) {
 		Items: []prompt.Item{
 			{Label: "Update selected"},
 			{Label: "Remove selected"},
+			{Label: "Link to agents"},
+			{Label: "Remove from agents"},
 		},
 		Single: true,
 		Help:   "↑/↓ move · enter choose · q cancel",
@@ -138,31 +162,16 @@ func selectBrowseAction(p picker) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if chosen[0] == 0 {
+	switch chosen[0] {
+	case 0:
 		return browseActionUpdate, nil
-	}
-	return browseActionRemove, nil
-}
-
-// runBrowseRemove removes each chosen name in turn through runRemove, the
-// same path `satchel remove` takes, and reports the batch the way a
-// multi-skill install already does: some succeeding and some failing is a
-// partial result, not a failure of the whole command.
-func runBrowseRemove(cmd *cobra.Command, names []string, dryRun bool) error {
-	var failed int
-	for _, name := range names {
-		if err := runRemove(cmd, name, nil, dryRun); err != nil {
-			cmd.Printf("skipped %s: %v\n", name, err)
-			failed++
-		}
-	}
-
-	switch {
-	case failed == 0:
-		return nil
-	case failed < len(names):
-		return partialf("%s removed, %s could not be", count(len(names)-failed, "skill"), count(failed, "skill"))
+	case 1:
+		return browseActionRemove, nil
+	case 2:
+		return browseActionLinkAgents, nil
+	case 3:
+		return browseActionRemoveAgents, nil
 	default:
-		return fmt.Errorf("nothing was removed: %s failed, for the reasons above", count(failed, "skill"))
+		return "", fmt.Errorf("unexpected action choice %d", chosen[0])
 	}
 }

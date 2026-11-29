@@ -985,3 +985,33 @@ func TestPluginPrepareReportsTheSourceBeforeAskingClaude(t *testing.T) {
 		t.Errorf("progress when claude was asked = %q, want the checking line already written", atList)
 	}
 }
+
+func TestPluginAgentWarningsChecksFannedOutSkillsOnly(t *testing.T) {
+	cfg, _ := fanCfg(t)
+	gemini := target.Target{Name: "gemini", Dir: filepath.Join(t.TempDir(), "gemini", "skills")}
+	rev := t.TempDir()
+
+	alphaDir := filepath.Join(rev, pluginSkillsDir, "alpha")
+	if err := os.MkdirAll(alphaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(alphaDir, "SKILL.md"), []byte("---\nname: alpha\nagents: [claude, codex]\n---\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := NewPlugin(&fakeClaude{}, cfg)
+	r := state.Receipt{Name: "superpowers", RevPath: rev}
+
+	got := c.AgentWarnings(r, []target.Target{cfg.Targets[0], cfg.Targets[1], gemini})
+	if len(got) != 1 {
+		t.Fatalf("warnings = %v, want 1 warning for gemini", got)
+	}
+	if !strings.Contains(got[0], "alpha") || !strings.Contains(got[0], "gemini") {
+		t.Errorf("warning = %q, want skill name and undeclared agent", got[0])
+	}
+
+	// Only plugin-capable target produces no warnings.
+	if none := c.AgentWarnings(r, []target.Target{cfg.Targets[0]}); len(none) != 0 {
+		t.Errorf("warnings for plugin owner = %v, want none", none)
+	}
+}

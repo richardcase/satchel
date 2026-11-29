@@ -439,8 +439,9 @@ const pluginSkillsDir = "skills"
 // pluginSkill is one skill a plugin publishes, under the name it will take in an
 // agent's skills directory.
 type pluginSkill struct {
-	name string
-	dir  string
+	name   string
+	dir    string
+	agents []string
 }
 
 // linkKey identifies one intended link by the target it is for and the path
@@ -496,9 +497,31 @@ func (c *Plugin) skills(r state.Receipt) ([]pluginSkill, error) {
 		if err := target.ValidateSkillName(name); err != nil {
 			return nil, fmt.Errorf("%s ships a skill at %s that cannot be linked: %w", r.Name, s.Rel, err)
 		}
-		out = append(out, pluginSkill{name: name, dir: s.Dir})
+		out = append(out, pluginSkill{name: name, dir: s.Dir, agents: s.Agents})
 	}
 	return out, nil
+}
+
+// AgentWarnings checks the skills this plugin publishes against the non-plugin
+// agents in targets. Advisory only: a plugin whose install path cannot be read
+// produces no warnings.
+func (c *Plugin) AgentWarnings(r state.Receipt, targets []target.Target) []string {
+	fanTo := target.WithoutPlugins(targets)
+	if len(fanTo) == 0 {
+		return nil
+	}
+	skills, err := c.skills(r)
+	if err != nil || len(skills) == 0 {
+		return nil
+	}
+	sels := make([]selection, len(skills))
+	for i, s := range skills {
+		sels[i] = selection{
+			name:  s.name,
+			skill: discover.Skill{Meta: discover.Meta{Agents: s.agents}, Dir: s.dir},
+		}
+	}
+	return agentWarnings(sels, fanTo)
 }
 
 // linkOpFor decides what to do about one intended link by looking at what is
