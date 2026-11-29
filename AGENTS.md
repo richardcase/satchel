@@ -155,6 +155,7 @@ else lives in `internal/`, one narrow responsibility per package:
 | `gitx` | The `git` binary behind a `Git` interface: `Resolve`, `Mirror`, `Extract` (+ safe untar) |
 | `claudex` | The `claude` binary behind a `Plugins` interface: `List` plus the argv a `plan.Exec` runs |
 | `ocix` | The OCI registry client behind an `OCI` interface: `Resolve`, `Pull`, `Push` |
+| `registry` | Fetches Satchel Registry API v1 catalogues (`docs/registry-api.md`) with URL-scoped ETag caching |
 | `pack` | Builds a `.gitignore`-aware, `.git`-excluding tar stream for packaging |
 | `testregistry` | Test-only in-process OCI registry fixture |
 | `store` | Store layout (`cache/`, `rev/`, `state.json`), `Ensure`, collection (`Collect`/`Delete`), containment checks, tree hashing |

@@ -14,7 +14,7 @@ deterministic. One store, symlinked into every agent you use.
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
 <p align="center">
-  <img src="assets/demo.gif" alt="satchel demo: the categorised install tree, choosing agents to install into, list, update --dry-run, remove" width="820">
+  <img src="assets/demo.gif" alt="satchel demo: searching the registry, the categorised install tree, choosing agents to install into, list, update --dry-run, remove" width="820">
 </p>
 
 ## Table of Contents
@@ -53,11 +53,15 @@ in the wiki.
   Code, Codex, Gemini and more — Cursor, Windsurf, Cline, Continue, Zed, Amp,
   OpenCode, GitHub Copilot, Antigravity and Kiro are all built in too. One
   copy to update, not several to keep in sync.
-- **Find a skill without knowing owner/repo.** `satchel search <query>`
-  matches against a curated registry by name, description and tags, printing
-  a source for each match that can be passed straight to `satchel install`.
-  The registry is newly introduced and starts empty — it fills up over time
-  through curation PRs, so an early `search` may turn up nothing yet.
+- **Find a skill without knowing owner/repo.** `satchel search [query]`
+  searches [satchel-registry](https://richardcase.github.io/satchel-registry/)
+  (or any custom catalogue implementing the [Registry API v1](docs/registry-api.md))
+  by name, source, description, tags, agent compatibility (`--agent`), or
+  curated status (`--curated`), printing sources and star counts ready for
+  `satchel install` — or pass `--install` to pick and install interactively.
+  Before the first search, `satchel` asks you to acknowledge that third-party
+  skills are unaudited and used at your own risk (`--accept-disclaimer` for
+  non-interactive use).
 - **A receipt for every install.** `satchel list` shows what is installed, at
   which commit, and in which agents. `remove` unlinks exactly what was created —
   it never guesses.
@@ -255,7 +259,10 @@ reminder if it notices the old name still set.
 ## Use
 
 ```bash
-satchel search research                          # find skills by name, description or tag
+satchel search research                          # find skills by name, description, source or tag
+satchel search --curated --agent claude          # browse curated skills compatible with claude
+satchel search pdf --install                     # pick matching skills interactively and install
+satchel search deploy --registry https://skills.internal.example/v1/index.json  # custom catalogue
 satchel install conorbronsdon/avoid-ai-writing   # choose agents from a checklist
 satchel install owner/repo/path/to/skill         # a skill inside a monorepo
 satchel install owner/repo//path/to/skill        # the same, boundary spelled out
@@ -327,16 +334,21 @@ superpowers       plugin   6.3.0             claude,codex
 my-skill          local    -                 claude
 ```
 
-`search` matches a query against the registry's name, description and tags,
-printing a source for each hit that can be passed straight to `install`:
+`search` queries [satchel-registry](https://richardcase.github.io/satchel-registry/)
+(or your own catalogue via `--registry <url>`) by optional query, `--agent`,
+`--tag` and `--curated`, ranking exact matches, curated repositories and star
+counts first. On first use it asks you to agree to a one-time third-party skills
+disclaimer (pass `--accept-disclaimer` in scripts or CI):
 
 ```
 $ satchel search research
-NAME          SOURCE                                 DESCRIPTION
-web-research  vercel-labs/agent-skills/web-research  Research a topic against primary sources
+NAME          SOURCE                                 STARS  DESCRIPTION
+web-research  vercel-labs/agent-skills/web-research  1.2k   Research a topic against primary sources
 ```
 
-No match is not an error — it just says so:
+Pass `--install` in a terminal to tick matches and install them directly
+(`--dry-run` previews without changing anything). No match is not an error — it
+just says so:
 
 ```
 $ satchel search nonexistent
@@ -650,7 +662,7 @@ Locations can be overridden with environment variables:
 | --- | --- | --- |
 | `SATCHEL_HOME` | the store | `$XDG_DATA_HOME/satchel`, then `~/.local/share/satchel` |
 | `SATCHEL_CONFIG` | the config file | `$XDG_CONFIG_HOME/satchel/config.toml`, then `~/.config/satchel/config.toml` |
-| `SATCHEL_REGISTRY_URL` | where `search` fetches the registry from | the config file's `[registry]` table, then the built-in default |
+| `SATCHEL_REGISTRY_URL` | where `search` fetches the skill catalogue from (overridden by `--registry`) | the config file's `[registry]` table, then the built-in default |
 
 ### Signing and verification
 
@@ -764,7 +776,7 @@ to verify.
 
 | Command | Flags | Does |
 | --- | --- | --- |
-| `search <query>` | `--json` | Find skills in the registry by name, description or tag |
+| `search [query]` | `--registry`, `--agent`, `--tag`, `--curated`, `--json`, `--install`, `--dry-run`, `--accept-disclaimer` | Find skills in a skill catalogue (and optionally pick & install interactively) |
 | `install <source>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--dry-run` | Fetch one or more skills and link them into each agent |
 | `install <p>@<m>` | `-a/--agent`, `--as`, `--dry-run` | Install a Claude Code plugin through `claude plugin` |
 | `install oci://<ref>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--verify-key`, `--verify-identity`, `--verify-issuer`, `--dry-run` | Install one or more skills from an OCI artifact |
@@ -968,18 +980,22 @@ or `(k/N linked)`) so you only tick the new agents you want to add. `-a` still
 bypasses the checklist outright. Piped or scripted use (no terminal attached)
 is unchanged: it falls back to every present agent, exactly as before.
 
-`satchel search` fetches its registry from GitHub, configurable via a
-`[registry]` table:
+`satchel search` fetches its catalogue from
+[satchel-registry](https://richardcase.github.io/satchel-registry/) by default,
+and can point at any custom catalogue implementing the
+[Registry API v1 contract](docs/registry-api.md) via `--registry <url>`,
+`SATCHEL_REGISTRY_URL`, or a `[registry]` table in `config.toml`:
 
 ```toml
 [registry]
-url = "https://raw.githubusercontent.com/richardcase/satchel/main/registry/skills.json"
+url = "https://richardcase.github.io/satchel-registry/v1/index.json"
 ```
 
-`SATCHEL_REGISTRY_URL` overrides both the config file and the built-in
-default, mainly for testing against a self-hosted mirror. A successful fetch
-is cached at `<store root>/registry-cache.json`, used when the network or
-GitHub is unavailable.
+Precedence is `--registry <url>` > `SATCHEL_REGISTRY_URL` > `[registry] url` >
+built-in default. Each catalogue URL is cached separately under
+`<store root>/registry-cache/` for 24 hours with `ETag` revalidation, falling
+back to the stale cache when offline. First-run acceptance of the third-party
+skills disclaimer is recorded at `<store root>/search-disclaimer.json`.
 
 ## skills.toml
 
