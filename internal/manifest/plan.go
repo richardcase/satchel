@@ -113,6 +113,9 @@ func planMissing(ctx context.Context, reg channel.Registry, e Entry, targets []t
 	}
 
 	req := channel.Request{Source: src, Targets: targets, Ref: e.Ref, Pin: e.Pinned}
+	if e.Skill != "" {
+		req.Skills = []string{e.Skill}
+	}
 	chosen, _, err := ch.Prepare(ctx, req)
 	if err != nil {
 		return errorVerdict(e, err), plan.Plan{}
@@ -236,7 +239,12 @@ func differs(e Entry, r *state.Receipt) string {
 	if want := canonicalSource(src); want != "" && want != r.Source {
 		return fmt.Sprintf("the manifest installs it from %s, the receipt from %s", want, r.Source)
 	}
-	if src.Subpath != r.Subpath {
+	switch {
+	case e.Skill != "" && r.Group == nil:
+		return fmt.Sprintf("the manifest chooses a copy of %q per agent, the receipt installed one copy at %q", e.Skill, r.Subpath)
+	case e.Skill != "" && (src.Subpath != r.Group.Root || e.Skill != r.Group.Name):
+		return fmt.Sprintf("the manifest names skill %q under %q, the receipt %q under %q", e.Skill, src.Subpath, r.Group.Name, r.Group.Root)
+	case e.Skill == "" && src.Subpath != r.Subpath:
 		return fmt.Sprintf("the manifest names subpath %q, the receipt %q", src.Subpath, r.Subpath)
 	}
 

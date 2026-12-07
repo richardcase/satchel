@@ -163,3 +163,50 @@ func TestMigrateHomeNoopWhenEnvOverrideSet(t *testing.T) {
 		})
 	}
 }
+
+func TestMigrateHomeRelinksALinkToItsOwnCopy(t *testing.T) {
+	base := t.TempDir()
+	isolate(t, base)
+	legacyRoot, _ := legacyLayout(t, base)
+
+	rev := filepath.Join(legacyRoot, "rev", "github.com", "o", "r", sha1s)
+	own := filepath.Join(rev, ".codex", "skills", "demo")
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexLink := filepath.Join(base, "agents", "codex", "skills", "demo")
+	if err := os.MkdirAll(filepath.Dir(codexLink), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(own, codexLink); err != nil {
+		t.Fatal(err)
+	}
+
+	statePath := filepath.Join(legacyRoot, "state.json")
+	blob, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var db state.DB
+	if err := json.Unmarshal(blob, &db); err != nil {
+		t.Fatal(err)
+	}
+	r := db.Receipts["demo"]
+	r.Links = append(r.Links, state.Link{Target: "codex", Path: codexLink, Subpath: ".codex/skills/demo", RevPath: own})
+	if blob, err = json.Marshal(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(statePath, blob, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	newRoot := filepath.Join(base, "satchel")
+	if _, err := MigrateHome(context.Background(), newRoot); err != nil {
+		t.Fatalf("MigrateHome: %v", err)
+	}
+
+	want := filepath.Join(newRoot, "rev", "github.com", "o", "r", sha1s, ".codex", "skills", "demo")
+	if got, err := os.Readlink(codexLink); err != nil || got != want {
+		t.Errorf("codex link = %q (%v), want its own copy in the moved store %q", got, err, want)
+	}
+}

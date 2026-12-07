@@ -53,18 +53,26 @@ func MigrateHome(ctx context.Context, newRoot string) (migrated bool, err error)
 		if !legacy.Contains(r.RevPath) {
 			continue
 		}
-		revPath, err := Join(fresh.RevPath(r.Slug, r.Resolved), r.Subpath)
+		revRoot := fresh.RevPath(r.Slug, r.Resolved)
+		revPath, err := Join(revRoot, r.Subpath)
 		if err != nil {
 			return false, fmt.Errorf("relink %s onto the moved store: %w", r.Name, err)
 		}
-		for _, l := range r.Links {
+		for i, l := range r.Links {
+			dest := revPath
+			if l.RevPath != "" {
+				if dest, err = Join(revRoot, l.Subpath); err != nil {
+					return false, fmt.Errorf("relink %s onto the moved store: %w", r.Name, err)
+				}
+				r.Links[i].RevPath = dest
+			}
 			// Called directly rather than staged as a plan.Relink op: this is a
 			// one-time startup migration with no dry-run mode, not a
 			// user-initiated mutation the plan/apply convention governs. A
 			// failure partway through leaves some links repointed and the state
 			// commit below not yet written; doctor/gc reconcile the rest, the
 			// same characteristic the git/OCI update relink loops already have.
-			if _, err := target.Relink(l.Path, revPath); err != nil {
+			if _, err := target.Relink(l.Path, dest); err != nil {
 				return false, fmt.Errorf("relink %s for %s: %w", l.Path, r.Name, err)
 			}
 		}

@@ -47,6 +47,9 @@ func entryFor(r *state.Receipt, reg channel.Registry, present []target.Target) E
 		Pinned:  r.Pinned,
 		Tags:    r.Tags,
 	}
+	if r.Group != nil {
+		e.Subpath, e.Skill = r.Group.Root, r.Group.Name
+	}
 	// A pinned receipt records no ref, so its revision lives only in Resolved.
 	// Dropping it would carry the pin across as a freeze at whatever HEAD the
 	// other machine happens to see, which is not the same install.

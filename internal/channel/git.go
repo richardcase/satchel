@@ -5,8 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path"
-	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -35,13 +34,14 @@ func NewGit(st *store.Store, g gitx.Git) *Git { return &Git{store: st, git: g} }
 // Ownership reports that the store holds the files and the links undo them.
 func (c *Git) Ownership() Ownership { return StoreOwned }
 
-// selection pairs a discovered skill with the name it will be linked under.
-// The narrowing below works on selections rather than Candidates because
-// --skill matches a skill's position in the repository as well as its name,
-// and that position is relative to the walk root rather than to the revision.
+// selection is what a request asked for before any agent is considered: a
+// whole group, or with only set, the one copy --skill named by its path. The
+// narrowing below works on selections rather than Candidates because --skill
+// matches a skill's position in the repository as well as its name, and that
+// position is relative to the walk root rather than to the revision.
 type selection struct {
-	skill discover.Skill
-	name  string
+	g    group
+	only *discover.Skill
 }
 
 // Prepare resolves the ref, extracts the revision, and narrows the skills it
@@ -76,7 +76,7 @@ func (c *Git) Prepare(ctx context.Context, req Request) ([]Candidate, []string, 
 	}
 	found = discover.Decorate(revPath, found)
 
-	available, err := resolveNames(found, src.DefaultName())
+	available, err := groupSkills(found, src.DefaultName())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -95,84 +95,69 @@ func (c *Git) Prepare(ctx context.Context, req Request) ([]Candidate, []string, 
 		return nil, nil, err
 	}
 
-	cands, err := c.candidates(chosen, revRoot, sha)
-	return cands, agentWarnings(chosen, req.Targets), err
+	cands, err := toCandidates(chosen, revRoot, src.Subpath, sha, true)
+	return cands, append(copyNotes(chosen, req.Targets), agentWarnings(chosen, req.Targets)...), err
 }
 
-// narrow reduces the discovered skills to the ones the request asked for.
-// Install never guesses which skill was meant, so a request it cannot narrow
-// comes back as *Ambiguous with everything the caller needs to list.
-func narrow(available []selection, req Request) ([]selection, error) {
+// narrow reduces the discovered skills to the ones the request asked for, and
+// chooses each target's copy of them. Install never guesses which skill was
+// meant, so a request it cannot narrow comes back as *Ambiguous with everything
+// the caller needs to list. A name it can narrow to but whose copies leave an
+// agent without one is a plain error: listing the skills would not help.
+func narrow(available []group, req Request) ([]pick, error) {
+	var sels []selection
 	switch {
 	case req.All:
-		return available, nil
+		for _, g := range available {
+			sels = append(sels, selection{g: g})
+		}
 
 	case len(req.Skills) > 0:
 		chosen, err := pickSkills(available, req.Skills)
 		if err != nil {
 			return nil, &Ambiguous{Reason: err.Error()}
 		}
-		return chosen, nil
+		sels = chosen
 
 	case len(available) == 1:
-		return available, nil
+		sels = []selection{{g: available[0]}}
 
 	default:
 		return nil, &Ambiguous{
 			Reason: fmt.Sprintf("this repository holds %d skills: pass --skill <name> (repeatable) or --all", len(available)),
 		}
 	}
-}
 
-// candidates fills in everything Install will need, so that Install itself
-// touches neither the store nor the filesystem.
-func (c *Git) candidates(sels []selection, revRoot, sha string) ([]Candidate, error) {
-	out := make([]Candidate, 0, len(sels))
+	picks := make([]pick, 0, len(sels))
 	for _, s := range sels {
-		hash, err := store.HashDir(s.skill.Dir)
+		if s.only != nil {
+			picks = append(picks, only(s.g.name, *s.only, req.Targets))
+			continue
+		}
+		p, err := s.g.assign(req.Targets)
 		if err != nil {
 			return nil, err
 		}
-		subpath, err := filepath.Rel(revRoot, s.skill.Dir)
-		if err != nil {
-			return nil, err
-		}
-		if subpath = filepath.ToSlash(subpath); subpath == "." {
-			subpath = ""
-		}
-		out = append(out, Candidate{
-			Name:    s.name,
-			Desc:    s.skill.Description,
-			Path:    s.skill.Dir,
-			Subpath: subpath,
-			Plugin:  s.skill.Plugin,
-			Version: sha,
-			Hash:    hash,
-		})
+		picks = append(picks, p)
 	}
-	return out, nil
+	return picks, nil
 }
 
 // agentWarnings reports which of targets a chosen skill did not declare
 // itself compatible with. A skill with no Agents in its frontmatter is
 // unrestricted, so it warns about nothing: this is advisory only, and every
 // SKILL.md written before the field existed must keep installing silently.
-func agentWarnings(sels []selection, targets []target.Target) []string {
+func agentWarnings(picks []pick, targets []target.Target) []string {
 	var warnings []string
-	for _, s := range sels {
-		if len(s.skill.Agents) == 0 {
-			continue
-		}
-		declared := make(map[string]bool, len(s.skill.Agents))
-		for _, a := range s.skill.Agents {
-			declared[a] = true
-		}
+	for _, p := range picks {
 		for _, t := range targets {
-			if !declared[t.Name] {
-				warnings = append(warnings, fmt.Sprintf(
-					"warning: %s declares agents: %s, which does not include %s",
-					s.name, strings.Join(s.skill.Agents, ", "), t.Name))
+			s := p.skillFor(t)
+			if len(s.Agents) == 0 || slices.Contains(s.Agents, t.Name) {
+				continue
 			}
+			warnings = append(warnings, fmt.Sprintf(
+				"warning: %s declares agents: %s, which does not include %s",
+				p.name, strings.Join(s.Agents, ", "), t.Name))
 		}
 	}
 	return warnings
@@ -184,10 +169,14 @@ func agentWarnings(sels []selection, targets []target.Target) []string {
 // also where a skill sits within the repository, which the picker groups by.
 // Sorted by name so the list a user picks from doesn't depend on filesystem
 // walk order.
-func brief(sels []selection) []Candidate {
-	out := make([]Candidate, 0, len(sels))
-	for _, s := range sels {
-		out = append(out, Candidate{Name: s.name, Desc: s.skill.Description, Subpath: s.skill.Rel, Plugin: s.skill.Plugin})
+//
+// A group is one row, shown at its default copy: the copies share a name, and
+// a name is what the listing offers to install.
+func brief(groups []group) []Candidate {
+	out := make([]Candidate, 0, len(groups))
+	for _, g := range groups {
+		s := g.representative()
+		out = append(out, Candidate{Name: g.name, Desc: s.Description, Subpath: s.Rel, Plugin: s.Plugin})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })
 	return out
@@ -218,13 +207,8 @@ func (c *Git) Install(req Request, chosen []Candidate) (plan.Plan, []state.Recei
 			receipt.Ref = req.Ref
 		}
 
-		for _, t := range req.Targets {
-			linkPath, err := linkPathFor(t, s.Name)
-			if err != nil {
-				return p, nil, nil, err
-			}
-			p.Add(plan.Link{Target: t.Name, LinkPath: linkPath, RevPath: s.Path})
-			receipt.Links = append(receipt.Links, state.Link{Target: t.Name, Path: linkPath})
+		if err := planLinks(&p, &receipt, req.Targets, s); err != nil {
+			return p, nil, nil, err
 		}
 		p.Add(plan.Record{Receipt: receipt})
 		receipts = append(receipts, receipt)
@@ -308,11 +292,12 @@ func (c *Git) Update(ctx context.Context, rs []*state.Receipt, o UpdateOptions) 
 		}
 		v.Note = note
 
-		ops, receipt, err := c.relink(ctx, r, got.sha, now)
+		ops, receipt, moved, err := c.relink(ctx, r, got.sha, o.Targets, now)
 		if err != nil {
 			verdicts = append(verdicts, fail(v, err))
 			continue
 		}
+		v.Note = joinNotes(v.Note, moved)
 
 		p.Add(ops...)
 		p.Add(plan.Record{Receipt: receipt})
@@ -338,64 +323,51 @@ func (c *Git) Settle(context.Context, []state.Receipt) ([]state.Receipt, error) 
 // leave it stuck for good. A revision directory that has gone missing takes
 // the symlink with it, so there are no edits to lose and the update repairs a
 // link that is already dangling.
+//
+// A receipt holding several copies is dirty when any of them was edited.
 func inspect(r *state.Receipt) (dirty bool, note string, err error) {
-	if r.ContentHash == "" {
-		return false, "", nil
-	}
-	hash, err := store.HashDir(r.RevPath)
-	if err != nil {
-		if errors.Is(err, fs.ErrNotExist) {
-			return false, fmt.Sprintf("%s was missing from the store", r.RevPath), nil
+	var missing []string
+	for _, c := range r.Copies() {
+		if c.ContentHash == "" {
+			continue
 		}
-		return false, "", err
+		hash, err := store.HashDir(c.RevPath)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				missing = append(missing, fmt.Sprintf("%s was missing from the store", c.RevPath))
+				continue
+			}
+			return false, "", err
+		}
+		if hash != c.ContentHash {
+			dirty = true
+		}
 	}
-	return hash != r.ContentHash, "", nil
+	return dirty, strings.Join(missing, "; "), nil
+}
+
+// joinNotes joins the notes that are not empty.
+func joinNotes(notes ...string) string {
+	var out []string
+	for _, n := range notes {
+		if n != "" {
+			out = append(out, n)
+		}
+	}
+	return strings.Join(out, "; ")
 }
 
 // relink extracts sha and builds the ops that move one receipt onto it.
-func (c *Git) relink(ctx context.Context, r *state.Receipt, sha string, now time.Time) ([]plan.Op, state.Receipt, error) {
+func (c *Git) relink(ctx context.Context, r *state.Receipt, sha string, targets []target.Target, now time.Time) ([]plan.Op, state.Receipt, string, error) {
 	slug, err := slugFor(r)
 	if err != nil {
-		return nil, state.Receipt{}, err
+		return nil, state.Receipt{}, "", err
 	}
-
 	revRoot, err := c.store.Ensure(ctx, c.git, slug, r.Source, sha)
 	if err != nil {
-		return nil, state.Receipt{}, err
+		return nil, state.Receipt{}, "", err
 	}
-	revPath, err := store.Join(revRoot, r.Subpath)
-	if err != nil {
-		return nil, state.Receipt{}, err
-	}
-
-	// The skill may have been moved or deleted upstream. Saying so is better
-	// than re-pointing the symlink at a directory that is not a skill.
-	if _, err := discover.Root(revPath); err != nil {
-		return nil, state.Receipt{}, fmt.Errorf("%s no longer holds a skill at %s: %w", shortSha(sha), subpathOrRoot(r.Subpath), err)
-	}
-
-	hash, err := store.HashDir(revPath)
-	if err != nil {
-		return nil, state.Receipt{}, err
-	}
-
-	ops := make([]plan.Op, 0, len(r.Links))
-	for _, l := range r.Links {
-		ops = append(ops, plan.Relink{Target: l.Target, LinkPath: l.Path, RevPath: revPath})
-	}
-
-	// Everything the user chose at install time survives an update: the name
-	// they installed it under, the agents they linked it into, the ref it
-	// tracks, and the pin. Only what the new revision decides changes.
-	receipt := *r
-	receipt.PreviousResolved = r.Resolved
-	receipt.PreviousRevPath = r.RevPath
-	receipt.PreviousContentHash = r.ContentHash
-	receipt.Resolved = sha
-	receipt.RevPath = revPath
-	receipt.ContentHash = hash
-	receipt.UpdatedAt = now
-	return ops, receipt, nil
+	return rebind(revRoot, r, targets, sha, shortSha(sha), now)
 }
 
 // Rollback swaps the receipt back onto the revision Previous* recorded — the
@@ -406,7 +378,7 @@ func (c *Git) relink(ctx context.Context, r *state.Receipt, sha string, now time
 // A skill edited through its symlink is refused unless force, the same check
 // Update makes and for the same reason: the edits would be discarded, and the
 // edited tree would become PreviousRevPath, which the next gc reclaims.
-func (c *Git) Rollback(ctx context.Context, r state.Receipt, force bool) (plan.Plan, Verdict, error) {
+func (c *Git) Rollback(ctx context.Context, r state.Receipt, o RollbackOptions) (plan.Plan, Verdict, error) {
 	v := Verdict{Name: r.Name, Channel: r.Channel, Current: r.Resolved}
 
 	if r.PreviousResolved == "" {
@@ -417,16 +389,17 @@ func (c *Git) Rollback(ctx context.Context, r state.Receipt, force bool) (plan.P
 	if err != nil {
 		return plan.Plan{}, v, err
 	}
-	if dirty && !force {
+	if dirty && !o.Force {
 		v.Status = StatusDirty
 		return plan.Plan{}, v, ErrEditedSinceInstall
 	}
 	v.Note = note
 
-	ops, receipt, err := c.relink(ctx, &r, r.PreviousResolved, time.Now().UTC())
+	ops, receipt, moved, err := c.relink(ctx, &r, r.PreviousResolved, o.Targets, time.Now().UTC())
 	if err != nil {
 		return plan.Plan{}, v, err
 	}
+	v.Note = joinNotes(v.Note, moved)
 
 	var p plan.Plan
 	p.Add(ops...)
@@ -451,70 +424,62 @@ func slugFor(r *state.Receipt) (string, error) {
 	return src.Slug(), nil
 }
 
-// resolveNames gives every discovered skill its link name: the frontmatter
-// name, else fallback for a skill that is the walk root, else the skill's own
-// directory name. fallback is the name derived from the source, which only
-// makes sense for a skill with no directory of its own to be named after.
-func resolveNames(found []discover.Skill, fallback string) ([]selection, error) {
-	sels := make([]selection, 0, len(found))
-	for _, s := range found {
-		name, origin := s.Name, "the SKILL.md in "+s.Rel
-		if name == "" {
-			if s.Rel == "." {
-				name, origin = fallback, "the source"
-			} else {
-				name, origin = path.Base(s.Rel), "the directory "+s.Rel
-			}
-		}
-		if err := target.ValidateSkillName(name); err != nil {
-			return nil, fmt.Errorf("refusing to install: %w (from %s); pass --as <name> to choose one", err, origin)
-		}
-		sels = append(sels, selection{skill: s, name: name})
-	}
-
-	seen := make(map[string]string, len(sels))
-	for _, s := range sels {
-		if prev, ok := seen[s.name]; ok {
-			return nil, fmt.Errorf("%s and %s both resolve to the name %q: install them one at a time with --skill and --as",
-				prev, s.skill.Rel, s.name)
-		}
-		seen[s.name] = s.skill.Rel
-	}
-	return sels, nil
-}
-
 // pickSkills selects the skills the user named, in the order they named them.
-// A name matches a skill's resolved name first, then its path within the
-// repository, so a skill whose frontmatter is missing or ambiguous can still be
-// asked for. Asking for the same skill twice installs it once.
-func pickSkills(all []selection, wanted []string) ([]selection, error) {
+// A name matches a group first, then a path within the repository matches one
+// copy, so a skill whose frontmatter is missing or shared can still be asked
+// for precisely. Asking for the same skill twice installs it once; asking for
+// one name two different ways is refused, since it can be linked only once.
+func pickSkills(all []group, wanted []string) ([]selection, error) {
 	out := make([]selection, 0, len(wanted))
-	chosen := make(map[string]bool, len(wanted))
+	chosen := make(map[string]int, len(wanted))
 
 	for _, want := range wanted {
 		s, ok := matchSkill(all, want)
 		if !ok {
 			return nil, fmt.Errorf("no skill named %q in this repository", want)
 		}
-		if chosen[s.skill.Rel] {
-			continue
+		if i, dup := chosen[s.g.name]; dup {
+			if sameSelection(out[i], s) {
+				continue
+			}
+			return nil, fmt.Errorf("--skill %s and --skill %s both name %q: pass one of them", describe(out[i]), want, s.g.name)
 		}
-		chosen[s.skill.Rel] = true
+		chosen[s.g.name] = len(out)
 		out = append(out, s)
 	}
 	return out, nil
 }
 
+func sameSelection(a, b selection) bool {
+	if a.only == nil || b.only == nil {
+		return a.only == nil && b.only == nil
+	}
+	return a.only.Rel == b.only.Rel
+}
+
+func describe(s selection) string {
+	if s.only != nil {
+		return s.only.Rel
+	}
+	return s.g.name
+}
+
 // matchSkill resolves one --skill value: by name, then by path.
-func matchSkill(all []selection, want string) (selection, bool) {
-	for _, s := range all {
-		if s.name == want {
-			return s, true
+func matchSkill(all []group, want string) (selection, bool) {
+	for _, g := range all {
+		if g.name == want {
+			return selection{g: g}, true
 		}
 	}
-	for _, s := range all {
-		if s.skill.Rel == want {
-			return s, true
+	for _, g := range all {
+		for i := range g.copies {
+			if g.copies[i].Rel != want {
+				continue
+			}
+			if len(g.copies) == 1 {
+				return selection{g: g}, true
+			}
+			return selection{g: g, only: &g.copies[i]}, true
 		}
 	}
 	return selection{}, false

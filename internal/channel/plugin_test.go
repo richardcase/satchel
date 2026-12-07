@@ -57,7 +57,7 @@ func pluginRequest() Request {
 
 func TestPluginRollbackRefuses(t *testing.T) {
 	c := NewPlugin(&fakeClaude{}, target.Config{})
-	_, _, err := c.Rollback(context.Background(), state.Receipt{Name: "demo"}, false)
+	_, _, err := c.Rollback(context.Background(), state.Receipt{Name: "demo"}, RollbackOptions{})
 	if !errors.Is(err, ErrRollbackUnsupported) {
 		t.Errorf("Rollback error = %v, want ErrRollbackUnsupported", err)
 	}

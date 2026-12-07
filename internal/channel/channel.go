@@ -114,6 +114,12 @@ type Candidate struct {
 	// Adopted marks a candidate the agent has already installed, so Install
 	// records it rather than installing it a second time.
 	Adopted bool
+	// Copies is the copy each target gets, by target name, for the targets
+	// whose copy is not the one Path names. Nil when every target gets Path.
+	Copies map[string]state.Copy
+	// Group is recorded on the receipt when the copies were chosen from
+	// several sharing this name, so that an update can choose again.
+	Group *state.Group
 }
 
 // Ambiguous reports a request that names more than one candidate without
@@ -179,6 +185,18 @@ type UpdateOptions struct {
 	// Progress receives one line as each slow step begins, so that a resolve
 	// over the network is never silent. Nil means silent.
 	Progress io.Writer
+	// Targets is the configured agents. A skill installed from several copies
+	// sharing its name gives each agent its own copy, and which copy is an
+	// agent's own depends on the agent's configured project directory.
+	Targets []target.Target
+}
+
+// RollbackOptions loosens what Rollback will do, and carries what it needs to
+// know about the agents for the same reason UpdateOptions does.
+type RollbackOptions struct {
+	// Force rolls back a skill whose tree no longer matches its recorded hash.
+	Force   bool
+	Targets []target.Target
 }
 
 // Channel installs, updates and removes skills through one mechanism.
@@ -267,9 +285,9 @@ type Channel interface {
 	// undoing its last update. A channel with no revision history refuses
 	// with ErrRollbackUnsupported; a receipt that has never been updated
 	// refuses with ErrNothingToRollBackTo; a skill edited through its
-	// symlink refuses with ErrEditedSinceInstall unless force, the same
+	// symlink refuses with ErrEditedSinceInstall unless o.Force, the same
 	// bargain Update's UpdateOptions.Force strikes.
-	Rollback(ctx context.Context, r state.Receipt, force bool) (plan.Plan, Verdict, error)
+	Rollback(ctx context.Context, r state.Receipt, o RollbackOptions) (plan.Plan, Verdict, error)
 }
 
 // ErrUnsupported reports a channel that satchel can parse but cannot yet

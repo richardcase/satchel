@@ -267,33 +267,10 @@ func checkReceipts(rep *Report, db *state.DB, st *store.Store) error {
 		if r.RevPath == "" {
 			continue
 		}
-		if fi, err := os.Stat(r.RevPath); err != nil || !fi.IsDir() {
-			// A revision in the store can be fetched again; a directory of the
-			// user's own cannot, so the two are different findings with
-			// different remedies even though the check is one stat.
-			kind := KindMissingSource
-			if st.Contains(r.RevPath) {
-				kind = KindMissingRevision
+		for _, c := range r.Copies() {
+			if err := checkCopy(rep, st, r, c); err != nil {
+				return err
 			}
-			rep.add(Finding{
-				Kind: kind, Name: r.Name, Path: r.RevPath,
-				Detail: revisionDetail(r.RevPath, err),
-			}, r)
-			continue
-		}
-		if r.ContentHash == "" {
-			continue
-		}
-
-		hash, err := store.HashDir(r.RevPath)
-		if err != nil {
-			return fmt.Errorf("hash %s: %w", r.RevPath, err)
-		}
-		if hash != r.ContentHash {
-			rep.add(Finding{
-				Kind: KindContentDrift, Name: r.Name, Path: r.RevPath,
-				Detail: fmt.Sprintf("no longer matches what was installed from %s", short(r.Resolved)),
-			}, r)
 		}
 	}
 	return nil
@@ -337,6 +314,15 @@ func checkDirectories(rep *Report, ts []target.Target, db *state.DB, st *store.S
 			dest, ok := classify(rep, t, name, db, st)
 			if !ok {
 				continue
+			}
+			// Agents given different copies of one grouped skill resolve
+			// differently by design, so a link at the copy its receipt
+			// records counts as the receipt's own destination.
+			if r := db.Receipts[name]; r != nil {
+				path := filepath.Join(t.Dir, name)
+				if claims(r, path) && dest == filepath.Clean(expectedDest(r, path)) {
+					dest = filepath.Clean(r.RevPath)
+				}
 			}
 			if _, seen := byName[name]; !seen {
 				found = append(found, name)
@@ -414,10 +400,11 @@ func classify(rep *Report, t target.Target, name string, db *state.DB, st *store
 	// skill as an orphan.
 	switch {
 	case claims(r, path):
-		if r.RevPath != "" && dest != filepath.Clean(r.RevPath) {
+		want := expectedDest(r, path)
+		if want != "" && dest != filepath.Clean(want) {
 			rep.add(Finding{
 				Kind: KindWrongTarget, Name: name, Target: t.Name, Path: path,
-				Detail: fmt.Sprintf("points at %s, but the receipt records %s", dest, r.RevPath),
+				Detail: fmt.Sprintf("points at %s, but the receipt records %s", dest, want),
 			}, r)
 		}
 	case r == nil && st.Contains(dest):
@@ -435,6 +422,17 @@ func classify(rep *Report, t target.Target, name string, db *state.DB, st *store
 // claims reports whether a receipt records this exact link. A receipt for the
 // name that records a different path is a hand-made second link, which adopt
 // already reports and doctor only cares about if it resolves elsewhere.
+// expectedDest is where the receipt's link at path should point: the copy that
+// link records, which is not the receipt's own when its agent got another.
+func expectedDest(r *state.Receipt, path string) string {
+	for _, l := range r.Links {
+		if l.Path == path {
+			return r.CopyFor(l).RevPath
+		}
+	}
+	return r.RevPath
+}
+
 func claims(r *state.Receipt, path string) bool {
 	if r == nil {
 		return false
@@ -445,6 +443,40 @@ func claims(r *state.Receipt, path string) bool {
 		}
 	}
 	return false
+}
+
+// checkCopy reports one copy of a receipt's skill that is gone or edited. A
+// receipt has more than one when its agents were given different copies.
+func checkCopy(rep *Report, st *store.Store, r *state.Receipt, c state.Copy) error {
+	if fi, err := os.Stat(c.RevPath); err != nil || !fi.IsDir() {
+		// A revision in the store can be fetched again; a directory of the
+		// user's own cannot, so the two are different findings with
+		// different remedies even though the check is one stat.
+		kind := KindMissingSource
+		if st.Contains(c.RevPath) {
+			kind = KindMissingRevision
+		}
+		rep.add(Finding{
+			Kind: kind, Name: r.Name, Path: c.RevPath,
+			Detail: revisionDetail(c.RevPath, err),
+		}, r)
+		return nil
+	}
+	if c.ContentHash == "" {
+		return nil
+	}
+
+	hash, err := store.HashDir(c.RevPath)
+	if err != nil {
+		return fmt.Errorf("hash %s: %w", c.RevPath, err)
+	}
+	if hash != c.ContentHash {
+		rep.add(Finding{
+			Kind: KindContentDrift, Name: r.Name, Path: c.RevPath,
+			Detail: fmt.Sprintf("no longer matches what was installed from %s", short(r.Resolved)),
+		}, r)
+	}
+	return nil
 }
 
 // checkStore reports revisions no receipt references. Collect is a pure scan,

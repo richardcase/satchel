@@ -58,6 +58,9 @@ type Entry struct {
 	// Repo is set when Class is ClassGit, and is the whole of what a git
 	// receipt needs to be written.
 	Repo *Provenance `json:"-"`
+	// copy is set when Class is ClassLink and Dest is one of the receipt's
+	// copies other than its own, which the link must then record.
+	copy *state.Copy
 }
 
 // Provenance is where an adoptable entry came from, reduced to the facts a git
@@ -312,13 +315,22 @@ func managed(e Entry, r *state.Receipt) Entry {
 		}
 	}
 
-	if r.RevPath == "" || e.Dest != r.RevPath {
-		return skip(e, fmt.Sprintf("%s points at %s but the receipt managing it for %s points at %s",
-			e.Name, e.Dest, where, r.RevPath))
+	if r.RevPath == "" {
+		return skip(e, fmt.Sprintf("%s points at %s but the receipt managing it for %s points at nothing",
+			e.Name, e.Dest, where))
 	}
-
-	e.Class = ClassLink
-	return e
+	for _, c := range r.Copies() {
+		if e.Dest != c.RevPath {
+			continue
+		}
+		if c.RevPath != r.RevPath {
+			e.copy = &c
+		}
+		e.Class = ClassLink
+		return e
+	}
+	return skip(e, fmt.Sprintf("%s points at %s but the receipt managing it for %s points at %s",
+		e.Name, e.Dest, where, r.RevPath))
 }
 
 // claiming finds the receipt that records a link at this path.
@@ -405,7 +417,11 @@ func (r Report) Additions() []Addition {
 		if _, ok := byName[e.Name]; !ok {
 			order = append(order, e.Name)
 		}
-		byName[e.Name] = append(byName[e.Name], state.Link{Target: e.Target, Path: e.Path})
+		l := state.Link{Target: e.Target, Path: e.Path}
+		if e.copy != nil {
+			l.Subpath, l.RevPath, l.ContentHash = e.copy.Subpath, e.copy.RevPath, e.copy.ContentHash
+		}
+		byName[e.Name] = append(byName[e.Name], l)
 	}
 	sort.Strings(order)
 

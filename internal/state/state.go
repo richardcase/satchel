@@ -64,6 +64,34 @@ func writeHolder(path string) error {
 type Link struct {
 	Target string `json:"target"`
 	Path   string `json:"path"`
+	// Subpath, RevPath and ContentHash are set only when this agent was linked
+	// to a different copy of the skill than the receipt's own: a repository
+	// can ship one copy in skills/ and another written for one agent. RevPath
+	// being set is what marks an override; read them through CopyFor rather
+	// than directly, so that an unset one inherits the receipt's.
+	Subpath     string `json:"subpath,omitempty"`
+	RevPath     string `json:"revPath,omitempty"`
+	ContentHash string `json:"contentHash,omitempty"`
+}
+
+// Copy is one copy of a skill within a revision: where it sits in the source,
+// where it is on disk, and what its tree hashed to when it was linked.
+type Copy struct {
+	Subpath     string
+	RevPath     string
+	ContentHash string
+}
+
+// Group records that a skill was chosen by name from several copies sharing
+// that name, so that an update or a later link can choose among them again
+// for each agent rather than inheriting one agent's choice.
+type Group struct {
+	// Root is where the walk that found the copies started, relative to the
+	// revision: the source's subpath, "" for its root.
+	Root string `json:"root,omitempty"`
+	// Name is the name the copies share, which --as can make differ from the
+	// receipt's.
+	Name string `json:"name"`
 }
 
 // Receipt records how a skill was installed.
@@ -87,12 +115,40 @@ type Receipt struct {
 	// Only PreviousResolved is load-bearing: rollback resolves and re-extracts
 	// that revision, recomputing the path and the hash rather than trusting
 	// the two recorded alongside it, which are there to be read.
-	PreviousResolved    string    `json:"previousResolved,omitempty"`
-	PreviousRevPath     string    `json:"previousRevPath,omitempty"`
-	PreviousContentHash string    `json:"previousContentHash,omitempty"`
-	Links               []Link    `json:"links"`
-	InstalledAt         time.Time `json:"installedAt"`
-	UpdatedAt           time.Time `json:"updatedAt"`
+	PreviousResolved    string `json:"previousResolved,omitempty"`
+	PreviousRevPath     string `json:"previousRevPath,omitempty"`
+	PreviousContentHash string `json:"previousContentHash,omitempty"`
+	// Group is set when the skill has more than one copy and each agent was
+	// given the one meant for it. The receipt's own Subpath, RevPath and
+	// ContentHash are then the primary copy, and a link differing from it
+	// says so on the link. Every copy is from the one revision Resolved names.
+	Group       *Group    `json:"group,omitempty"`
+	Links       []Link    `json:"links"`
+	InstalledAt time.Time `json:"installedAt"`
+	UpdatedAt   time.Time `json:"updatedAt"`
+}
+
+// CopyFor is the copy l points at: its own override, else the receipt's.
+// Anything that turns a link into a path goes through this.
+func (r Receipt) CopyFor(l Link) Copy {
+	if l.RevPath != "" {
+		return Copy{Subpath: l.Subpath, RevPath: l.RevPath, ContentHash: l.ContentHash}
+	}
+	return Copy{Subpath: r.Subpath, RevPath: r.RevPath, ContentHash: r.ContentHash}
+}
+
+// Copies is every distinct copy the receipt holds, its own first.
+func (r Receipt) Copies() []Copy {
+	out := []Copy{{Subpath: r.Subpath, RevPath: r.RevPath, ContentHash: r.ContentHash}}
+	seen := map[string]bool{r.RevPath: true}
+	for _, l := range r.Links {
+		if l.RevPath == "" || seen[l.RevPath] {
+			continue
+		}
+		seen[l.RevPath] = true
+		out = append(out, r.CopyFor(l))
+	}
+	return out
 }
 
 // DB is the in-memory receipt set.

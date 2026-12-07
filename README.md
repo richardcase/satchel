@@ -139,6 +139,12 @@ in the wiki.
   bare `install` on such a repository never guesses: at a terminal it lists what
   it found and lets you tick the ones you want, and anywhere else — a pipe, a CI
   job — it prints the same list and stops, so a script still has to say.
+- **Agent-specific copies.** A repository can ship one skill more than once — a
+  default copy in `skills/` and, say, one in `.claude/skills/` written for
+  Claude. Each agent is linked to the copy in its own project skills directory
+  when there is one, and to the default otherwise, and `update` makes that
+  choice again against the new revision. This works for git, OCI and local
+  sources.
 - **Package skills into a container image.** `satchel package <source-dir> <oci-ref>`
   bundles a directory of skills into an OCI artifact and pushes it to any
   registry `docker` can reach; `satchel install oci://registry/repo:tag`
@@ -481,6 +487,34 @@ installed show-me @ 52a638e into claude
 
 `link <path>` on a directory of several skills asks the same question.
 
+Some repositories ship a skill more than once: a default copy in `skills/`
+plus copies written for particular agents, in directories such as
+`.claude/skills/` or `.openclaw/skills/`. These are one skill. They are listed
+once, and each agent is linked to the copy in its configured `project_dir` if
+the repository has one, or to the `skills/` copy if not. When the agents end
+up with different copies, `install` prints which copy each one got:
+
+```
+$ satchel install DietrichGebert/ponytail --skill ponytail
+note: ponytail: claude gets skills/ponytail, codex gets skills/ponytail, openclaw gets .openclaw/skills/ponytail
+installed ponytail @ ebd8654 into claude, codex, openclaw
+```
+
+If there is no `skills/` copy, the default is the one copy that is not inside a
+hidden directory. When no default exists and an agent has no copy of its own,
+`install` refuses and names the agent. Agents that share a skills directory
+also share a link, so they get one copy between them. To pin a single copy for
+every agent, name its path with `--skill`, and add `--as` if you want to keep
+it beside the default:
+
+```
+satchel install DietrichGebert/ponytail --skill .openclaw/skills/ponytail --as ponytail-openclaw
+```
+
+A skill installed while it had only one copy stays on that copy's path. If a
+copy for one of your agents appears upstream later, reinstall the skill to
+start using it.
+
 `outdated` compares each skill against its remote, reading refs only — nothing is
 fetched. It exits `3` when an update is available, so it works as a CI check:
 
@@ -614,7 +648,10 @@ A receipt records the source, channel, requested ref, resolved sha, whether it
 is pinned, the revision path, a content hash of the tree, what those last three
 held before its most recent update (which is what `rollback` swaps back onto),
 and every symlink the install created — which is what makes `remove`
-deterministic.
+deterministic. If the agents were given different copies of the skill, the
+receipt also records the shared name the copies were found under. Each link
+whose copy differs from the receipt's own records that copy's subpath, path and
+hash, and `doctor`, `gc`, `diff` and `rollback` check every copy.
 
 A local skill is recorded but never copied: the receipt holds the directory you
 gave and the symlinks point straight at it, so edits are live and there is
@@ -777,7 +814,7 @@ to verify.
 | Command | Flags | Does |
 | --- | --- | --- |
 | `search [query]` | `--registry`, `--agent`, `--tag`, `--curated`, `--json`, `--install`, `--dry-run`, `--accept-disclaimer` | Find skills in a skill catalogue (and optionally pick & install interactively) |
-| `install <source>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--dry-run` | Fetch one or more skills and link them into each agent |
+| `install <source>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--dry-run` | Fetch one or more skills and link them into each agent. `--skill <name>` gives each agent its own copy of the skill; `--skill <path>` links that one copy everywhere |
 | `install <p>@<m>` | `-a/--agent`, `--as`, `--dry-run` | Install a Claude Code plugin through `claude plugin` |
 | `install oci://<ref>` | `--skill`, `--all`, `-a/--agent`, `--ref`, `--as`, `--pin`, `--verify-key`, `--verify-identity`, `--verify-issuer`, `--dry-run` | Install one or more skills from an OCI artifact |
 | `package <source-dir> <oci-ref>` | `--sign-key`, `--sign-keyless`, `--dry-run` | Package a directory of skills into an OCI artifact and push it |
@@ -1035,6 +1072,10 @@ tags = ['frontend']
   a hand-written entry that omits `subpath` for a skill that lives at one
   reports a difference rather than syncing — install once and `bundle` to get
   the subpath right, rather than guessing at it by hand.
+- `skill` is written in place of a copy's own subpath for a skill installed
+  from several copies, and `subpath` then names where its copies were found.
+  `sync` installs the skill by that name, so each machine links its own agents
+  to their own copies instead of repeating another machine's choice.
 - `local` skills — a directory you linked with `satchel link ./path` — are
   left out of a bundle and named on stderr, because an absolute path on one
   machine means nothing on another.

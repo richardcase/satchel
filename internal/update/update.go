@@ -15,6 +15,7 @@ import (
 	"github.com/richardcase/satchel/internal/channel"
 	"github.com/richardcase/satchel/internal/plan"
 	"github.com/richardcase/satchel/internal/state"
+	"github.com/richardcase/satchel/internal/target"
 )
 
 // Entry is the verdict for one receipt. It is channel.Verdict under another
@@ -45,6 +46,8 @@ type Options struct {
 	Force bool
 	// Progress receives one line as each slow step begins. Nil means silent.
 	Progress io.Writer
+	// Targets is the configured agents, which choose among a skill's copies.
+	Targets []target.Target
 }
 
 // Plan returns one Entry per selected receipt, in the order they were given,
@@ -60,7 +63,7 @@ func Plan(ctx context.Context, reg channel.Registry, receipts []*state.Receipt, 
 	}
 
 	entries := make([]Entry, len(selected))
-	opts := channel.UpdateOptions{Named: len(o.Names) > 0, Force: o.Force, Progress: o.Progress}
+	opts := channel.UpdateOptions{Named: len(o.Names) > 0, Force: o.Force, Progress: o.Progress, Targets: o.Targets}
 
 	// Receipts are grouped by channel so that each channel is asked once and
 	// can answer them together — git resolves a repository once however many

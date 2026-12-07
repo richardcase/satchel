@@ -71,7 +71,7 @@ func runRollback(cmd *cobra.Command, names []string, force, dryRun bool) error {
 		}
 		taken[name] = true
 
-		en, ops := rollbackOne(ctx, reg, h.DB, name, force)
+		en, ops := rollbackOne(ctx, reg, h.DB, name, channel.RollbackOptions{Force: force, Targets: e.cfg.Targets})
 		p.Add(ops.Ops...)
 		entries = append(entries, en)
 	}
@@ -101,7 +101,7 @@ func runRollback(cmd *cobra.Command, names []string, force, dryRun bool) error {
 // rollbackOne resolves one name to a verdict and the ops that carry it out.
 // Every way it can fail is a verdict rather than an error, so one unknown
 // name never hides what could be done with the rest.
-func rollbackOne(ctx context.Context, reg channel.Registry, db *state.DB, name string, force bool) (rollbackEntry, plan.Plan) {
+func rollbackOne(ctx context.Context, reg channel.Registry, db *state.DB, name string, o channel.RollbackOptions) (rollbackEntry, plan.Plan) {
 	en := rollbackEntry{name: name}
 
 	r, ok := db.Receipts[name]
@@ -116,7 +116,7 @@ func rollbackOne(ctx context.Context, reg channel.Registry, db *state.DB, name s
 		return en, plan.Plan{}
 	}
 
-	p, v, err := ch.Rollback(ctx, *r, force)
+	p, v, err := ch.Rollback(ctx, *r, o)
 	if err != nil {
 		en.err = err
 		return en, plan.Plan{}

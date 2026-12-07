@@ -86,7 +86,7 @@ func TestGitRollbackSwapsBackToThePreviousRevision(t *testing.T) {
 		t.Fatalf("fixture: PreviousResolved = %q, want the first commit %q", r.PreviousResolved, first)
 	}
 
-	p, v, err := c.Rollback(context.Background(), *r, false)
+	p, v, err := c.Rollback(context.Background(), *r, RollbackOptions{})
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -130,7 +130,7 @@ func TestGitRollbackSwapsBackToThePreviousRevision(t *testing.T) {
 func TestGitRollbackTwiceTogglesBack(t *testing.T) {
 	c, r, first, second := gitRollbackFixture(t)
 
-	p1, _, err := c.Rollback(context.Background(), *r, false)
+	p1, _, err := c.Rollback(context.Background(), *r, RollbackOptions{})
 	if err != nil {
 		t.Fatalf("first Rollback: %v", err)
 	}
@@ -143,7 +143,7 @@ func TestGitRollbackTwiceTogglesBack(t *testing.T) {
 		t.Fatalf("after first rollback: Resolved = %q, want %q", r.Resolved, first)
 	}
 
-	p2, v2, err := c.Rollback(context.Background(), *r, false)
+	p2, v2, err := c.Rollback(context.Background(), *r, RollbackOptions{})
 	if err != nil {
 		t.Fatalf("second Rollback: %v", err)
 	}
@@ -171,11 +171,11 @@ func TestGitRollbackRefusesASkillEditedSinceItWasInstalled(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, err := c.Rollback(context.Background(), *r, false); !errors.Is(err, ErrEditedSinceInstall) {
+	if _, _, err := c.Rollback(context.Background(), *r, RollbackOptions{}); !errors.Is(err, ErrEditedSinceInstall) {
 		t.Errorf("Rollback error = %v, want ErrEditedSinceInstall", err)
 	}
 
-	p, v, err := c.Rollback(context.Background(), *r, true)
+	p, v, err := c.Rollback(context.Background(), *r, RollbackOptions{Force: true})
 	if err != nil {
 		t.Fatalf("Rollback --force: %v", err)
 	}
@@ -197,7 +197,7 @@ func TestGitRollbackAllowsAReceiptWithNoContentHash(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	_, v, err := c.Rollback(context.Background(), *r, false)
+	_, v, err := c.Rollback(context.Background(), *r, RollbackOptions{})
 	if err != nil {
 		t.Fatalf("Rollback: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestGitRollbackRefusesWithNothingToRollBackTo(t *testing.T) {
 	r.PreviousRevPath = ""
 	r.PreviousContentHash = ""
 
-	_, _, err := c.Rollback(context.Background(), *r, false)
+	_, _, err := c.Rollback(context.Background(), *r, RollbackOptions{})
 	if !errors.Is(err, ErrNothingToRollBackTo) {
 		t.Errorf("Rollback error = %v, want ErrNothingToRollBackTo", err)
 	}

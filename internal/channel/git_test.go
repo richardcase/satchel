@@ -22,21 +22,37 @@ func skill(rel, name, desc string) discover.Skill {
 	return discover.Skill{Meta: discover.Meta{Name: name, Description: desc}, Dir: "/rev/" + rel, Rel: rel}
 }
 
-func names(sels []selection) []string {
+func names(groups []group) []string {
+	out := make([]string, len(groups))
+	for i, g := range groups {
+		out[i] = g.name
+	}
+	return out
+}
+
+func selNames(sels []selection) []string {
 	out := make([]string, len(sels))
 	for i, s := range sels {
-		out[i] = s.name
+		out[i] = s.g.name
+	}
+	return out
+}
+
+func pickNames(picks []pick) []string {
+	out := make([]string, len(picks))
+	for i, p := range picks {
+		out[i] = p.name
 	}
 	return out
 }
 
 func TestResolveNamesUsesFrontmatter(t *testing.T) {
-	got, err := resolveNames([]discover.Skill{
+	got, err := groupSkills([]discover.Skill{
 		skill("skills/alpha", "alpha-skill", ""),
 		skill("skills/beta", "beta-skill", ""),
 	}, "repo")
 	if err != nil {
-		t.Fatalf("resolveNames: %v", err)
+		t.Fatalf("groupSkills: %v", err)
 	}
 	if want := []string{"alpha-skill", "beta-skill"}; strings.Join(names(got), ",") != strings.Join(want, ",") {
 		t.Errorf("names = %v, want %v", names(got), want)
@@ -44,9 +60,9 @@ func TestResolveNamesUsesFrontmatter(t *testing.T) {
 }
 
 func TestResolveNamesFallsBackToTheSourceForARootSkill(t *testing.T) {
-	got, err := resolveNames([]discover.Skill{skill(".", "", "")}, "my-repo")
+	got, err := groupSkills([]discover.Skill{skill(".", "", "")}, "my-repo")
 	if err != nil {
-		t.Fatalf("resolveNames: %v", err)
+		t.Fatalf("groupSkills: %v", err)
 	}
 	if names(got)[0] != "my-repo" {
 		t.Errorf("name = %q, want my-repo: a nameless root skill falls back to the source", names(got)[0])
@@ -54,25 +70,29 @@ func TestResolveNamesFallsBackToTheSourceForARootSkill(t *testing.T) {
 }
 
 func TestResolveNamesFallsBackToTheDirectoryName(t *testing.T) {
-	got, err := resolveNames([]discover.Skill{
+	got, err := groupSkills([]discover.Skill{
 		skill("skills/alpha", "", ""),
 		skill("skills/beta", "beta-skill", ""),
 	}, "repo")
 	if err != nil {
-		t.Fatalf("resolveNames: %v", err)
+		t.Fatalf("groupSkills: %v", err)
 	}
 	if names(got)[0] != "alpha" {
 		t.Errorf("name = %q, want alpha: a nameless nested skill falls back to its directory", names(got)[0])
 	}
 }
 
-func TestResolveNamesRejectsDuplicates(t *testing.T) {
-	_, err := resolveNames([]discover.Skill{
+func TestNarrowRefusesASharedNameWithNoCopyForAnAgent(t *testing.T) {
+	all, err := groupSkills([]discover.Skill{
 		skill("skills/alpha", "same", ""),
 		skill("skills/beta", "same", ""),
 	}, "repo")
+	if err != nil {
+		t.Fatalf("groupSkills: %v", err)
+	}
+	_, err = narrow(all, Request{Targets: []target.Target{{Name: "codex"}}})
 	if err == nil {
-		t.Fatal("resolveNames accepted two skills with one name; want an error")
+		t.Fatal("narrow accepted two default copies of one name; want an error")
 	}
 	for _, want := range []string{"skills/alpha", "skills/beta", "same"} {
 		if !strings.Contains(err.Error(), want) {
@@ -82,7 +102,7 @@ func TestResolveNamesRejectsDuplicates(t *testing.T) {
 }
 
 func TestResolveNamesRejectsAnUnusableName(t *testing.T) {
-	_, err := resolveNames([]discover.Skill{skill("skills/alpha", "../escape", "")}, "repo")
+	_, err := groupSkills([]discover.Skill{skill("skills/alpha", "../escape", "")}, "repo")
 	if err == nil {
 		t.Fatal("resolveNames accepted a name with a separator; want an error")
 	}
@@ -92,7 +112,7 @@ func TestResolveNamesRejectsAnUnusableName(t *testing.T) {
 }
 
 func TestPickSkillsMatchesNameThenPath(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{
+	all, err := groupSkills([]discover.Skill{
 		skill("skills/alpha", "alpha-skill", ""),
 		skill("skills/beta", "beta-skill", ""),
 	}, "repo")
@@ -104,13 +124,13 @@ func TestPickSkillsMatchesNameThenPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("pickSkills: %v", err)
 	}
-	if want := "beta-skill,alpha-skill"; strings.Join(names(got), ",") != want {
-		t.Errorf("names = %v, want %s", names(got), want)
+	if want := "beta-skill,alpha-skill"; strings.Join(selNames(got), ",") != want {
+		t.Errorf("names = %v, want %s", selNames(got), want)
 	}
 }
 
 func TestPickSkillsIgnoresARepeatedRequest(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{skill("skills/alpha", "alpha-skill", "")}, "repo")
+	all, err := groupSkills([]discover.Skill{skill("skills/alpha", "alpha-skill", "")}, "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -120,12 +140,12 @@ func TestPickSkillsIgnoresARepeatedRequest(t *testing.T) {
 		t.Fatalf("pickSkills: %v", err)
 	}
 	if len(got) != 1 {
-		t.Errorf("pickSkills = %v, want one entry: the same skill asked for twice installs once", names(got))
+		t.Errorf("pickSkills = %v, want one entry: the same skill asked for twice installs once", selNames(got))
 	}
 }
 
 func TestPickSkillsRejectsAnUnknownName(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{skill("skills/alpha", "alpha-skill", "")}, "repo")
+	all, err := groupSkills([]discover.Skill{skill("skills/alpha", "alpha-skill", "")}, "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +161,7 @@ func TestPickSkillsRejectsAnUnknownName(t *testing.T) {
 // the same kind of error, because both are answered the same way: by listing
 // what the repository holds.
 func TestNarrowReportsAmbiguity(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{
+	all, err := groupSkills([]discover.Skill{
 		skill("skills/alpha", "alpha-skill", ""),
 		skill("skills/beta", "beta-skill", ""),
 	}, "repo")
@@ -171,7 +191,7 @@ func TestNarrowReportsAmbiguity(t *testing.T) {
 }
 
 func TestNarrowTakesTheOnlySkillWithoutBeingAsked(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{skill(".", "solo", "")}, "repo")
+	all, err := groupSkills([]discover.Skill{skill(".", "solo", "")}, "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -181,7 +201,7 @@ func TestNarrowTakesTheOnlySkillWithoutBeingAsked(t *testing.T) {
 		t.Fatalf("narrow: %v", err)
 	}
 	if len(got) != 1 || got[0].name != "solo" {
-		t.Errorf("narrow = %v, want the single skill chosen without --skill", names(got))
+		t.Errorf("narrow = %v, want the single skill chosen without --skill", pickNames(got))
 	}
 }
 
@@ -211,7 +231,7 @@ func TestSlugPrefersTheRecordedOne(t *testing.T) {
 }
 
 func TestBriefCarriesNameAndDescription(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{skill("skills/alpha", "alpha-skill", "Does the alpha thing")}, "repo")
+	all, err := groupSkills([]discover.Skill{skill("skills/alpha", "alpha-skill", "Does the alpha thing")}, "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -225,7 +245,7 @@ func TestBriefCarriesNameAndDescription(t *testing.T) {
 func TestBriefCarriesPlugin(t *testing.T) {
 	s := skill("plugins/show-me/skills/show-me", "show-me", "")
 	s.Plugin = "show-me"
-	all, err := resolveNames([]discover.Skill{s}, "repo")
+	all, err := groupSkills([]discover.Skill{s}, "repo")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +257,7 @@ func TestBriefCarriesPlugin(t *testing.T) {
 }
 
 func TestBriefSortsCandidatesByName(t *testing.T) {
-	all, err := resolveNames([]discover.Skill{
+	all, err := groupSkills([]discover.Skill{
 		skill("skills/zebra", "zebra-skill", ""),
 		skill("skills/monkey", "monkey-skill", ""),
 		skill("skills/alpha", "alpha-skill", ""),
@@ -258,8 +278,8 @@ func TestBriefSortsCandidatesByName(t *testing.T) {
 }
 
 func TestAgentWarningsFlagsAnUndeclaredTarget(t *testing.T) {
-	sels := []selection{
-		{name: "demo", skill: discover.Skill{Meta: discover.Meta{Agents: []string{"claude"}}}},
+	sels := []pick{
+		{name: "demo", primary: discover.Skill{Meta: discover.Meta{Agents: []string{"claude"}}}},
 	}
 	targets := []target.Target{{Name: "claude"}, {Name: "codex"}}
 
@@ -273,7 +293,7 @@ func TestAgentWarningsFlagsAnUndeclaredTarget(t *testing.T) {
 }
 
 func TestAgentWarningsEmptyWhenUnrestricted(t *testing.T) {
-	sels := []selection{{name: "demo", skill: discover.Skill{}}}
+	sels := []pick{{name: "demo"}}
 	targets := []target.Target{{Name: "claude"}, {Name: "codex"}}
 
 	if got := agentWarnings(sels, targets); len(got) != 0 {
@@ -282,8 +302,8 @@ func TestAgentWarningsEmptyWhenUnrestricted(t *testing.T) {
 }
 
 func TestAgentWarningsEmptyWhenEveryTargetIsDeclared(t *testing.T) {
-	sels := []selection{
-		{name: "demo", skill: discover.Skill{Meta: discover.Meta{Agents: []string{"claude", "codex"}}}},
+	sels := []pick{
+		{name: "demo", primary: discover.Skill{Meta: discover.Meta{Agents: []string{"claude", "codex"}}}},
 	}
 	targets := []target.Target{{Name: "claude"}, {Name: "codex"}}
 

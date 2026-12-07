@@ -207,6 +207,14 @@ else lives in `internal/`, one narrow responsibility per package:
   the operation and the path (`"read %s: %w"`, `"lock state: %w"`). User-facing
   errors from `cli` should name the remedy inline. Deliberately ignored errors
   are explicit `_ =` — errcheck is on.
+- **A link's destination comes from `Receipt.CopyFor`.** A skill a repository
+  ships more than once (in `skills/` and in `.claude/skills/`, say) is one
+  receipt whose links can point at different copies of the same revision. A
+  link records its own `Subpath`/`RevPath`/`ContentHash` only when its copy
+  differs from the receipt's. Anything that turns a link into a path, or
+  checks or counts what a receipt holds, goes through `CopyFor`/`Copies`
+  rather than reading `r.RevPath`. The choice of copy lives in
+  `internal/channel/group.go`.
 - **Path safety is a first-class concern.** Anything derived from third-party
   data — a repo's `SKILL.md` name, a source string, a tar entry — is validated
   before it becomes a path. See `target.ValidateSkillName`, `store.within`,
