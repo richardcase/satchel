@@ -307,3 +307,38 @@ func TestOpenReportsHoldingPID(t *testing.T) {
 		t.Errorf("holder PID = %d, want %d", got.PID, os.Getpid())
 	}
 }
+
+func TestCopyForInheritsTheReceiptsFields(t *testing.T) {
+	r := Receipt{Subpath: "skills/x", RevPath: "/rev/skills/x", ContentHash: "h1"}
+	own := Link{Target: "claude", Path: "/c/x", Subpath: ".claude/skills/x", RevPath: "/rev/.claude/skills/x", ContentHash: "h2"}
+	plain := Link{Target: "codex", Path: "/x/x"}
+	r.Links = []Link{own, plain}
+
+	if got := r.CopyFor(plain); got.RevPath != r.RevPath || got.ContentHash != "h1" {
+		t.Errorf("CopyFor(plain) = %+v, want the receipt's copy", got)
+	}
+	if got := r.CopyFor(own); got.RevPath != own.RevPath || got.Subpath != own.Subpath {
+		t.Errorf("CopyFor(own) = %+v, want the link's override", got)
+	}
+	if got := r.Copies(); len(got) != 2 || got[0].RevPath != r.RevPath {
+		t.Errorf("Copies = %+v, want the receipt's copy then claude's", got)
+	}
+}
+
+func TestAReceiptWithoutLinkOverridesLoadsUnchanged(t *testing.T) {
+	old := `{"name":"x","channel":"git","source":"s","resolved":"abc","revPath":"/rev/x","links":[{"target":"claude","path":"/c/x"}],"installedAt":"2026-01-01T00:00:00Z","updatedAt":"2026-01-01T00:00:00Z"}`
+	var r Receipt
+	if err := json.Unmarshal([]byte(old), &r); err != nil {
+		t.Fatal(err)
+	}
+	if r.Group != nil || len(r.Copies()) != 1 || r.CopyFor(r.Links[0]).RevPath != "/rev/x" {
+		t.Errorf("receipt = %+v, want it read exactly as before", r)
+	}
+	blob, err := json.Marshal(r.Links[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(blob), "revPath") {
+		t.Errorf("link encodes as %s, want no override fields written for a plain link", blob)
+	}
+}
