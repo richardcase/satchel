@@ -340,3 +340,14 @@ func TestPlanReportsEveryKindOfDifference(t *testing.T) {
 }
 
 func mkdirAll(dir string) error { return os.MkdirAll(dir, 0o755) }
+
+func TestDiffersAcceptsAGroupedReceipt(t *testing.T) {
+	r := &state.Receipt{Name: "x", Channel: "git", Source: "https://example.com/o/r.git", Subpath: "skills/x", Group: &state.Group{Name: "x"}}
+
+	if got := differs(Entry{Name: "x", Source: "https://example.com/o/r.git", Skill: "x"}, r); got != "" {
+		t.Errorf("differs = %q, want none: the entry names the receipt's group", got)
+	}
+	if got := differs(Entry{Name: "x", Source: "https://example.com/o/r.git", Skill: "y"}, r); got == "" {
+		t.Error("differs found nothing between skill y and a receipt grouped as x")
+	}
+}

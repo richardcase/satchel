@@ -11,6 +11,7 @@ package diff
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/richardcase/satchel/internal/gitx"
 	"github.com/richardcase/satchel/internal/ocix"
@@ -73,10 +74,9 @@ func Check(ctx context.Context, g gitx.Git, o ocix.OCI, st *store.Store, r *stat
 		// A skill installed from a subdirectory of a multi-skill repository
 		// is only that subdirectory: diffing the whole revision would report
 		// changes to skills the user never installed.
-		if r.Subpath != "" {
-			return g.Diff(ctx, mirror, r.Resolved, toSha, r.Subpath)
-		}
-		return g.Diff(ctx, mirror, r.Resolved, toSha)
+		// A skill whose agents were given different copies is every one
+		// of them.
+		return g.Diff(ctx, mirror, r.Resolved, toSha, subpaths(r)...)
 
 	case string(source.ChannelOCI):
 		src, err := ociSourceOf(r)
@@ -97,15 +97,23 @@ func Check(ctx context.Context, g gitx.Git, o ocix.OCI, st *store.Store, r *stat
 		}
 		// The same narrowing the git branch does with a pathspec, and the
 		// same containment check every other resolution of a subpath makes.
-		fromDir, err := store.Join(fromRoot, r.Subpath)
-		if err != nil {
-			return "", err
+		var out strings.Builder
+		for _, c := range r.Copies() {
+			fromDir, err := store.Join(fromRoot, c.Subpath)
+			if err != nil {
+				return "", err
+			}
+			toDir, err := store.Join(toRoot, c.Subpath)
+			if err != nil {
+				return "", err
+			}
+			d, err := g.DiffDirs(ctx, fromDir, toDir)
+			if err != nil {
+				return "", err
+			}
+			out.WriteString(d)
 		}
-		toDir, err := store.Join(toRoot, r.Subpath)
-		if err != nil {
-			return "", err
-		}
-		return g.DiffDirs(ctx, fromDir, toDir)
+		return out.String(), nil
 
 	default:
 		return "", fmt.Errorf("diff is not supported for the %s channel", r.Channel)
@@ -168,4 +176,17 @@ func ociSourceOf(r *state.Receipt) (source.Source, error) {
 // for.
 func ociDigestRef(src source.Source, digest string) string {
 	return fmt.Sprintf("%s/%s@%s", src.Registry, src.Repository, digest)
+}
+
+// subpaths is the pathspec narrowing a diff to the receipt's copies, empty
+// when one of them is the whole revision.
+func subpaths(r *state.Receipt) []string {
+	var out []string
+	for _, c := range r.Copies() {
+		if c.Subpath == "" {
+			return nil
+		}
+		out = append(out, c.Subpath)
+	}
+	return out
 }

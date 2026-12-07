@@ -767,3 +767,33 @@ func TestScanStillPromotesAGitWorkingCopyOverALockfile(t *testing.T) {
 		t.Errorf("RepoURL = %q, want the working copy's remote, not the lockfile's", got.Repo.Repo.RepoURL)
 	}
 }
+
+func TestScanAdoptsASecondLinkToAnotherCopyOfTheReceipt(t *testing.T) {
+	f := newFixture(t)
+	primary := f.skill("demo")
+	own := filepath.Join(t.TempDir(), ".claude", "skills", "demo")
+	if err := os.MkdirAll(own, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.link("demo", own)
+
+	db := &state.DB{Receipts: map[string]*state.Receipt{
+		"demo": {
+			Name:    "demo",
+			RevPath: primary,
+			Group:   &state.Group{Name: "demo"},
+			Links: []state.Link{
+				{Target: "codex", Path: "/somewhere/else/demo"},
+				{Target: "gemini", Path: "/elsewhere/demo", Subpath: ".claude/skills/demo", RevPath: own},
+			},
+		},
+	}}
+
+	rep := f.scan(db)
+	if got := only(t, rep).Class; got != ClassLink {
+		t.Fatalf("Class = %q, want link: it points at one of the receipt's copies", got)
+	}
+	if l := rep.Additions()[0].Links[0]; l.RevPath != own || l.Subpath != ".claude/skills/demo" {
+		t.Errorf("link = %+v, want it to record the copy it points at", l)
+	}
+}

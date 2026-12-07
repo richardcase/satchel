@@ -27,6 +27,9 @@ type linkReport struct {
 	State  string `json:"state"`
 	Dest   string `json:"dest"`
 	Error  string `json:"error,omitempty"`
+	// Copy is where in the source this agent's copy sits, set only when it is
+	// not the copy the receipt's own subpath names.
+	Copy string `json:"copy,omitempty"`
 
 	// state is the same fact as State, typed, for the renderer to switch on.
 	state target.LinkState
@@ -133,7 +136,10 @@ func describe(e *env, r *state.Receipt) infoReport {
 	rep.Links = make([]linkReport, 0, len(r.Links))
 	for _, l := range r.Links {
 		lr := linkReport{Target: l.Target, Path: l.Path}
-		st, dest, err := target.Inspect(l.Path, r.RevPath)
+		if l.RevPath != "" {
+			lr.Copy = l.Subpath
+		}
+		st, dest, err := target.Inspect(l.Path, r.CopyFor(l).RevPath)
 		lr.state, lr.State, lr.Dest = st, st.String(), dest
 		if err != nil {
 			lr.Error = err.Error()
@@ -203,6 +209,9 @@ func writeInfo(out io.Writer, rep infoReport) error {
 		// The note is appended rather than given a column of its own, so a
 		// report where every link is fine has no trailing padding on any line.
 		line := fmt.Sprintf("  %s\t%s", l.Target, l.Path)
+		if l.Copy != "" {
+			line += "  (copy at " + l.Copy + ")"
+		}
 		if note := linkNote(l); note != "" {
 			line += "  " + note
 		}

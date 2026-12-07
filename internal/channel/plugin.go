@@ -403,7 +403,7 @@ func targetNames(ts []target.Target) []string {
 
 // Rollback refuses: an agent-owned plugin has no revision history satchel
 // can swap back to — claude decides which version is installed.
-func (c *Plugin) Rollback(context.Context, state.Receipt, bool) (plan.Plan, Verdict, error) {
+func (c *Plugin) Rollback(context.Context, state.Receipt, RollbackOptions) (plan.Plan, Verdict, error) {
 	return plan.Plan{}, Verdict{}, ErrRollbackUnsupported
 }
 
@@ -514,14 +514,14 @@ func (c *Plugin) AgentWarnings(r state.Receipt, targets []target.Target) []strin
 	if err != nil || len(skills) == 0 {
 		return nil
 	}
-	sels := make([]selection, len(skills))
+	picks := make([]pick, len(skills))
 	for i, s := range skills {
-		sels[i] = selection{
-			name:  s.name,
-			skill: discover.Skill{Meta: discover.Meta{Agents: s.agents}, Dir: s.dir},
+		picks[i] = pick{
+			name:    s.name,
+			primary: discover.Skill{Meta: discover.Meta{Agents: s.agents}, Dir: s.dir},
 		}
 	}
-	return agentWarnings(sels, fanTo)
+	return agentWarnings(picks, fanTo)
 }
 
 // linkOpFor decides what to do about one intended link by looking at what is

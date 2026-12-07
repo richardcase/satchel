@@ -107,7 +107,9 @@ func (e *env) liveRoots(db *state.DB) store.Live {
 		if ch, err := reg.ForReceipt(r); err == nil && ch.Ownership() != channel.StoreOwned {
 			continue
 		}
-		live.RevPaths = append(live.RevPaths, r.RevPath)
+		for _, c := range r.Copies() {
+			live.RevPaths = append(live.RevPaths, c.RevPath)
+		}
 		live.Slugs = append(live.Slugs, r.Slug)
 	}
 	return live

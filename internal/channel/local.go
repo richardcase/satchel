@@ -64,7 +64,7 @@ func (c *Local) Prepare(_ context.Context, req Request) ([]Candidate, []string, 
 	// The fallback name comes from the resolved path rather than from the
 	// source, so that `satchel install .` names the directory it was run in
 	// instead of trying to call the skill ".".
-	available, err := resolveNames(found, filepath.Base(root))
+	available, err := groupSkills(found, filepath.Base(root))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -80,8 +80,10 @@ func (c *Local) Prepare(_ context.Context, req Request) ([]Candidate, []string, 
 		return nil, nil, err
 	}
 
-	cands, err := localCandidates(chosen, root)
-	return cands, agentWarnings(chosen, req.Targets), err
+	// Version and Hash stay empty: there is no revision, and a skill you are
+	// editing has no meaningful "as installed" state to compare against later.
+	cands, err := toCandidates(chosen, root, "", "", false)
+	return cands, append(copyNotes(chosen, req.Targets), agentWarnings(chosen, req.Targets)...), err
 }
 
 // resolve turns whatever the user typed into an absolute directory, and refuses
@@ -138,30 +140,6 @@ func rejectRevisionFlags(req Request) error {
 	return nil
 }
 
-// localCandidates fills in what Install needs. Version and Hash stay empty:
-// there is no revision, and a skill you are editing has no meaningful "as
-// installed" state to compare against later.
-func localCandidates(sels []selection, root string) ([]Candidate, error) {
-	out := make([]Candidate, 0, len(sels))
-	for _, s := range sels {
-		subpath, err := filepath.Rel(root, s.skill.Dir)
-		if err != nil {
-			return nil, err
-		}
-		if subpath = filepath.ToSlash(subpath); subpath == "." {
-			subpath = ""
-		}
-		out = append(out, Candidate{
-			Name:    s.name,
-			Desc:    s.skill.Description,
-			Path:    s.skill.Dir,
-			Subpath: subpath,
-			Plugin:  s.skill.Plugin,
-		})
-	}
-	return out, nil
-}
-
 // Install links each skill where it already is and records a receipt.
 func (c *Local) Install(req Request, chosen []Candidate) (plan.Plan, []state.Receipt, []string, error) {
 	var p plan.Plan
@@ -175,14 +153,8 @@ func (c *Local) Install(req Request, chosen []Candidate) (plan.Plan, []state.Rec
 
 	for _, s := range chosen {
 		receipt := localReceipt(s.Name, root, s.Subpath, s.Path, now)
-
-		for _, t := range req.Targets {
-			linkPath, err := linkPathFor(t, s.Name)
-			if err != nil {
-				return p, nil, nil, err
-			}
-			p.Add(plan.Link{Target: t.Name, LinkPath: linkPath, RevPath: s.Path})
-			receipt.Links = append(receipt.Links, state.Link{Target: t.Name, Path: linkPath})
+		if err := planLinks(&p, &receipt, req.Targets, s); err != nil {
+			return p, nil, nil, err
 		}
 		p.Add(plan.Record{Receipt: receipt})
 		receipts = append(receipts, receipt)

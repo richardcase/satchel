@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"path/filepath"
 	"time"
 
 	"github.com/richardcase/satchel/internal/cosignx"
@@ -14,6 +13,7 @@ import (
 	"github.com/richardcase/satchel/internal/source"
 	"github.com/richardcase/satchel/internal/state"
 	"github.com/richardcase/satchel/internal/store"
+	"github.com/richardcase/satchel/internal/target"
 )
 
 // OCI installs skills packaged into an OCI artifact: an immutable revision
@@ -90,7 +90,7 @@ func (c *OCI) Prepare(ctx context.Context, req Request) ([]Candidate, []string, 
 	}
 	found = discover.Decorate(revPath, found)
 
-	available, err := resolveNames(found, src.DefaultName())
+	available, err := groupSkills(found, src.DefaultName())
 	if err != nil {
 		return nil, nil, err
 	}
@@ -107,7 +107,8 @@ func (c *OCI) Prepare(ctx context.Context, req Request) ([]Candidate, []string, 
 		return nil, nil, err
 	}
 
-	cands, err := c.candidates(chosen, revRoot, digest)
+	cands, err := toCandidates(chosen, revRoot, src.Subpath, digest, true)
+	warnings = append(warnings, copyNotes(chosen, req.Targets)...)
 	warnings = append(warnings, agentWarnings(chosen, req.Targets)...)
 	return cands, warnings, err
 }
@@ -151,33 +152,6 @@ func (c *OCI) checkSignature(ctx context.Context, src source.Source, digest, ver
 	return []string{fmt.Sprintf("warning: %s is signed but was not verified (pass --verify-key, or --verify-identity/--verify-issuer, to verify it)", digestRef)}, nil
 }
 
-func (c *OCI) candidates(sels []selection, revRoot, digest string) ([]Candidate, error) {
-	out := make([]Candidate, 0, len(sels))
-	for _, s := range sels {
-		hash, err := store.HashDir(s.skill.Dir)
-		if err != nil {
-			return nil, err
-		}
-		subpath, err := filepath.Rel(revRoot, s.skill.Dir)
-		if err != nil {
-			return nil, err
-		}
-		if subpath = filepath.ToSlash(subpath); subpath == "." {
-			subpath = ""
-		}
-		out = append(out, Candidate{
-			Name:    s.name,
-			Desc:    s.skill.Description,
-			Path:    s.skill.Dir,
-			Subpath: subpath,
-			Plugin:  s.skill.Plugin,
-			Version: digest,
-			Hash:    hash,
-		})
-	}
-	return out, nil
-}
-
 // Install links each candidate into each target and records a receipt.
 func (c *OCI) Install(req Request, chosen []Candidate) (plan.Plan, []state.Receipt, []string, error) {
 	var p plan.Plan
@@ -211,13 +185,8 @@ func (c *OCI) Install(req Request, chosen []Candidate) (plan.Plan, []state.Recei
 			receipt.Ref = tag
 		}
 
-		for _, t := range req.Targets {
-			linkPath, err := linkPathFor(t, s.Name)
-			if err != nil {
-				return p, nil, nil, err
-			}
-			p.Add(plan.Link{Target: t.Name, LinkPath: linkPath, RevPath: s.Path})
-			receipt.Links = append(receipt.Links, state.Link{Target: t.Name, Path: linkPath})
+		if err := planLinks(&p, &receipt, req.Targets, s); err != nil {
+			return p, nil, nil, err
 		}
 		p.Add(plan.Record{Receipt: receipt})
 		receipts = append(receipts, receipt)
@@ -282,11 +251,12 @@ func (c *OCI) Update(ctx context.Context, rs []*state.Receipt, o UpdateOptions) 
 		}
 		v.Note = note
 
-		ops, receipt, err := c.relink(ctx, r, src, got.sha, now)
+		ops, receipt, moved, err := c.relink(ctx, r, src, got.sha, o.Targets, now)
 		if err != nil {
 			verdicts = append(verdicts, fail(v, err))
 			continue
 		}
+		v.Note = joinNotes(v.Note, moved)
 
 		p.Add(ops...)
 		p.Add(plan.Record{Receipt: receipt})
@@ -307,7 +277,7 @@ func (c *OCI) Settle(context.Context, []state.Receipt) ([]state.Receipt, error) 
 // between when a caller resolves it and when relink runs, and re-pulling
 // through it could silently land bytes for a different digest under the path
 // named for this one.
-func (c *OCI) relink(ctx context.Context, r *state.Receipt, src source.Source, digest string, now time.Time) ([]plan.Op, state.Receipt, error) {
+func (c *OCI) relink(ctx context.Context, r *state.Receipt, src source.Source, digest string, targets []target.Target, now time.Time) ([]plan.Op, state.Receipt, string, error) {
 	slug := r.Slug
 	if slug == "" {
 		slug = src.Slug()
@@ -315,43 +285,16 @@ func (c *OCI) relink(ctx context.Context, r *state.Receipt, src source.Source, d
 
 	revRoot, err := c.store.EnsureOCI(ctx, c.oci, slug, src.OCIDigestRef(digest), digest)
 	if err != nil {
-		return nil, state.Receipt{}, err
+		return nil, state.Receipt{}, "", err
 	}
-	revPath, err := store.Join(revRoot, r.Subpath)
-	if err != nil {
-		return nil, state.Receipt{}, err
-	}
-
-	if _, err := discover.Root(revPath); err != nil {
-		return nil, state.Receipt{}, fmt.Errorf("%s no longer holds a skill at %s: %w", ociShortDigest(digest), subpathOrRoot(r.Subpath), err)
-	}
-
-	hash, err := store.HashDir(revPath)
-	if err != nil {
-		return nil, state.Receipt{}, err
-	}
-
-	ops := make([]plan.Op, 0, len(r.Links))
-	for _, l := range r.Links {
-		ops = append(ops, plan.Relink{Target: l.Target, LinkPath: l.Path, RevPath: revPath})
-	}
-
-	receipt := *r
-	receipt.PreviousResolved = r.Resolved
-	receipt.PreviousRevPath = r.RevPath
-	receipt.PreviousContentHash = r.ContentHash
-	receipt.Resolved = digest
-	receipt.RevPath = revPath
-	receipt.ContentHash = hash
-	receipt.UpdatedAt = now
-	return ops, receipt, nil
+	return rebind(revRoot, r, targets, digest, ociShortDigest(digest), now)
 }
 
 // Rollback swaps the receipt back onto the digest Previous* recorded.
 //
 // A skill edited through its symlink is refused unless force, the same check
 // Update makes and for the same reason.
-func (c *OCI) Rollback(ctx context.Context, r state.Receipt, force bool) (plan.Plan, Verdict, error) {
+func (c *OCI) Rollback(ctx context.Context, r state.Receipt, o RollbackOptions) (plan.Plan, Verdict, error) {
 	v := Verdict{Name: r.Name, Channel: r.Channel, Current: r.Resolved}
 
 	if r.PreviousResolved == "" {
@@ -362,7 +305,7 @@ func (c *OCI) Rollback(ctx context.Context, r state.Receipt, force bool) (plan.P
 	if err != nil {
 		return plan.Plan{}, v, err
 	}
-	if dirty && !force {
+	if dirty && !o.Force {
 		v.Status = StatusDirty
 		return plan.Plan{}, v, ErrEditedSinceInstall
 	}
@@ -372,10 +315,11 @@ func (c *OCI) Rollback(ctx context.Context, r state.Receipt, force bool) (plan.P
 	if err != nil {
 		return plan.Plan{}, v, err
 	}
-	ops, receipt, err := c.relink(ctx, &r, src, r.PreviousResolved, time.Now().UTC())
+	ops, receipt, moved, err := c.relink(ctx, &r, src, r.PreviousResolved, o.Targets, time.Now().UTC())
 	if err != nil {
 		return plan.Plan{}, v, err
 	}
+	v.Note = joinNotes(v.Note, moved)
 
 	var p plan.Plan
 	p.Add(ops...)

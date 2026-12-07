@@ -82,7 +82,9 @@ func (f *fixture) live() store.Live {
 		if r.RevPath == "" {
 			continue
 		}
-		live.RevPaths = append(live.RevPaths, r.RevPath)
+		for _, c := range r.Copies() {
+			live.RevPaths = append(live.RevPaths, c.RevPath)
+		}
 		live.Slugs = append(live.Slugs, r.Slug)
 	}
 	return live
@@ -613,4 +615,55 @@ func tree(t *testing.T, root string) string {
 		t.Fatal(err)
 	}
 	return b.String()
+}
+
+// groupFixture gives codex a copy of demo of its own, the way an install from a
+// repository shipping an agent-specific copy records it.
+func groupFixture(t *testing.T) (*fixture, string) {
+	t.Helper()
+	f := newFixture(t)
+
+	own := filepath.Join(f.rev, "..", "own")
+	own = filepath.Clean(own)
+	mkdir(t, own)
+	write(t, filepath.Join(own, "SKILL.md"), "---\nname: demo\n---\nFor codex.\n")
+	hash, err := store.HashDir(own)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	link := f.link("codex")
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(own, link); err != nil {
+		t.Fatal(err)
+	}
+	r := f.db.Receipts["demo"]
+	r.Group = &state.Group{Name: "demo"}
+	for i, l := range r.Links {
+		if l.Target == "codex" {
+			r.Links[i].Subpath, r.Links[i].RevPath, r.Links[i].ContentHash = "own", own, hash
+		}
+	}
+	return f, own
+}
+
+func TestDoctorDoesNotReportAPerAgentCopyAsWrongTarget(t *testing.T) {
+	f, _ := groupFixture(t)
+	rep := f.scan()
+	for _, k := range []Kind{KindWrongTarget, KindNameCollision, KindOrphanRevision} {
+		if has(rep, k) {
+			t.Errorf("kinds = %v: an agent linked to its own copy is healthy, not %s", kinds(rep), k)
+		}
+	}
+}
+
+func TestDoctorChecksEachLinksOwnCopy(t *testing.T) {
+	f, own := groupFixture(t)
+	write(t, filepath.Join(own, "SKILL.md"), "---\nname: demo\n---\nEdited.\n")
+
+	if got := only(t, f.scan(), KindContentDrift); got.Path != own {
+		t.Errorf("drift reported at %s, want codex's copy %s", got.Path, own)
+	}
 }

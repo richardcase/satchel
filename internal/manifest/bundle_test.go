@@ -204,3 +204,15 @@ func TestFromReceiptsCarriesTagsIntoTheEntry(t *testing.T) {
 		t.Errorf("Tags = %v, want [frontend]", f.Skills[0].Tags)
 	}
 }
+
+func TestFromReceiptsWritesAGroupAsSubpathAndSkill(t *testing.T) {
+	r := gitReceipt("alpha", "claude", "codex")
+	r.Subpath = "pack/skills/alpha"
+	r.Group = &state.Group{Root: "pack", Name: "alpha"}
+
+	f, _ := FromReceipts([]*state.Receipt{r}, registry(t), present())
+
+	if got := f.Skills[0]; got.Subpath != "pack" || got.Skill != "alpha" {
+		t.Errorf("entry = %+v, want subpath pack and skill alpha, so each machine chooses its agents' copies", got)
+	}
+}

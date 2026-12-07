@@ -31,13 +31,17 @@ const SchemaVersion = 1
 // which is what an omitted -a means to install. Naming them is for a choice
 // that was narrower than the default.
 type Entry struct {
-	Name    string   `toml:"name"`
-	Source  string   `toml:"source"`
-	Subpath string   `toml:"subpath,omitempty"`
-	Ref     string   `toml:"ref,omitempty"`
-	Pinned  bool     `toml:"pinned,omitempty"`
-	Agents  []string `toml:"agents,omitempty"`
-	Tags    []string `toml:"tags,omitempty"`
+	Name    string `toml:"name"`
+	Source  string `toml:"source"`
+	Subpath string `toml:"subpath,omitempty"`
+	// Skill names one skill under Subpath whose copies are chosen per agent.
+	// It is set in place of a copy's own subpath so that each machine gives
+	// its own agents their copies, rather than replaying this one's choice.
+	Skill  string   `toml:"skill,omitempty"`
+	Ref    string   `toml:"ref,omitempty"`
+	Pinned bool     `toml:"pinned,omitempty"`
+	Agents []string `toml:"agents,omitempty"`
+	Tags   []string `toml:"tags,omitempty"`
 }
 
 // File is a whole skills.toml.

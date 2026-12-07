@@ -68,7 +68,7 @@ func runUpdate(cmd *cobra.Command, names []string, force, dryRun bool) error {
 	// same lines print there, below the list rather than over it.
 	progress := cmd.ErrOrStderr()
 	entries, p, err := update.Plan(cmd.Context(), e.channels(), receipts,
-		update.Options{Names: names, Force: force, Progress: progress})
+		update.Options{Names: names, Force: force, Progress: progress, Targets: e.cfg.Targets})
 	if err != nil {
 		return err
 	}
